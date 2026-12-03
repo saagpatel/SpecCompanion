@@ -33,7 +33,7 @@ def score_ready_requires_successful_complete_score
   assert(score_upload.dig('with', 'path').include?('living-spec-score/score/spec/status.json'), 'score upload reads isolated status')
   assert(!score_upload.dig('with', 'path').include?('living-spec/living-spec/status.json'), 'score upload excludes committed status')
   assert(steps.any? { |step| step['name'] == 'Run CI regressions' && step['run'].include?('living-spec/scripts/test-ci.rb') }, 'CI executes this regression')
-  ruby_setup_index = steps.index { |step| step.dig('uses') == 'ruby/setup-ruby@v1' && step.dig('with', 'ruby-version') == '3.4' }
+  ruby_setup_index = steps.index { |step| step.dig('uses').to_s.match?(/\Aruby\/setup-ruby@(v1|[0-9a-f]{40})\z/) && step.dig('with', 'ruby-version') == '3.4' }
   regression_index = steps.index { |step| step['name'] == 'Run CI regressions' }
   assert(ruby_setup_index && ruby_setup_index < regression_index, 'CI installs the declared Ruby runtime before running regressions')
   diag_upload = steps.find { |step| step.dig('with', 'name') == 'living-spec-diagnostics' }

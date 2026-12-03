@@ -16,11 +16,11 @@ jobs:
       CARGO_TERM_COLOR: never
       NO_COLOR: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: living-spec
       - name: Fetch mutation dependencies
@@ -29,7 +29,7 @@ jobs:
         run: make living-spec-mutate
       - name: Score mutation evidence
         run: make living-spec-score-mutation
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: living-spec-mutation
           path: living-spec/living-spec/mutation.json
@@ -37,17 +37,17 @@ jobs:
   score:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: living-spec
       - name: Check module layers
         id: layers
         run: sh living-spec/scripts/check-layers.sh
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38 # v1
         with:
           ruby-version: '3.4'
       - name: Run CI regressions
@@ -101,7 +101,7 @@ jobs:
             printf 'Tests: %s\n' "$TESTS_OUTCOME"
             printf 'Scoring: %s\n' "$SCORE_OUTCOME"
           } >> "$RUNNER_TEMP/living-spec-diagnostics/workflow-outcomes.txt"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ always() && steps.score.outputs.score_ready == 'true' }}
         with:
           name: living-spec-score
@@ -109,7 +109,7 @@ jobs:
             ${{ runner.temp }}/living-spec-score/score/spec/status.json
             ${{ runner.temp }}/living-spec-score/score/spec.html
             ${{ runner.temp }}/living-spec-score/score/spec/history.jsonl
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ always() }}
         with:
           name: living-spec-diagnostics

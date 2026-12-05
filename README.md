@@ -161,26 +161,41 @@ cargo test --offline --locked 2>&1 | tee target/test-output.txt
 cargo run --offline --locked -q -- score living-spec --results target/test-output.txt --format libtest --tests .
 ```
 
-Libtest ids normally use `libtest:{target}:{file}:{name}`, for example
-`libtest:integration:tests/integration.rs:smoke`. When workspace packages share
-that entire id, capture Cargo package metadata alongside the harness output:
+### Test ID contract (stable)
+
+A scoped libtest ID uses `libtest:{target}:{file}:{name}`. If workspace packages
+produce the same **entire ID**, each colliding test uses
+`libtest:{package}/{target}:{file}:{name}`. For example, two packages' `smoke`
+tests become `libtest:alpha/integration:tests/integration.rs:smoke` and
+`libtest:beta/integration:tests/integration.rs:smoke`. Every unique ID stays
+plain, including `libtest:integration:tests/integration.rs:unique` in that run.
+Package names retain their hyphens. Mutation baselines use the same IDs.
+
+Capture Cargo package metadata alongside the harness output when packages share an ID.
 
 ```sh
 cargo test --workspace --offline --message-format=json 2>&1 | tee out.txt
 living-spec score <spec-dir> --results out.txt --format libtest --tests <workspace-root>
 ```
 
-Only colliding ids become `libtest:{package}/{target}:{file}:{name}`, for example
-`libtest:alpha/integration:tests/integration.rs:smoke` and
-`libtest:beta/integration:tests/integration.rs:smoke`. Package names retain their
-hyphens; unique tests keep their existing plain ids. Both the capture and source
-scan must cover the same workspace tests. Cargo compiler-artifact records bind
-packages to the hashed executable names in the Running headers; retain those
-records in the stored results file so freshness checks can reproduce the ids.
-A plain capture without package artifacts still rejects duplicate ids. Links to
-the now-ambiguous plain id do not resolve to either package, and rename detection
-does not pick one for them either; update them to the qualified ids. The mutation
-tier runs qualified ids like plain ones.
+The capture and source scan must cover the same workspace tests. Retain the Cargo
+`compiler-artifact` records in the results file. They bind each package to the
+hashed executable in its `Running` header so freshness checks can reproduce the
+IDs. The adapter rejects duplicate IDs when the capture lacks package artifacts.
+
+A stored link whose plain ID becomes ambiguous stays unresolved, even if its
+rename hint matches just one package. Update the link to the intended qualified
+ID. For an ordinary rename, a unique matching hint can still resolve an old
+plain ID to a qualified ID. Changing either ID shape requires a migration of
+stored test IDs and rename links.
+
+In the [package-aware libtest tests](living-spec/tests/package_aware_libtest.rs),
+`recorded_capture_and_workspace_index_agree` checks both colliding IDs and the
+unique ID in the same run. `rename_detection_never_picks_a_package_for_an_ambiguous_plain_link`
+checks both rename outcomes. The adapter unit test `unique_outcomes_keep_plain_ids_with_package_context`
+also checks that package metadata alone leaves a unique ID plain.
+
+### Linking and scoring
 
 From the crate directory, `living-spec link living-spec --tests . --write` proposes links for review; `living-spec audit living-spec --tests .` reports its conservative assertion audit. Add `--write` to audit to rebind and save only existing links against current requirements and source, including challenged verdicts; it does not add linker proposals. Hand-reviewed links use `proposed_by: human` and bind both the test fingerprint and the current requirement revision. `score` accepts libtest or JUnit results, optional `--commit SHA`, and `--html out.html`; `rescore` uses the same pipeline. `living-spec render living-spec --out spec.html` renders saved evidence. The [Boundary Cases](living-spec/BOUNDARY.md) and [Quantifier Map](living-spec/QUANTIFIER.md) guides describe their annotations and standalone exports. `living-spec deps report living-spec --status living-spec/status.json` explains dependency impacts.
 

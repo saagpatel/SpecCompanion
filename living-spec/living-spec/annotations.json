@@ -755,6 +755,59 @@
           }
         }
       ]
+    },
+    "LS-034": {
+      "links": [
+        {
+          "test_id": "libtest:package_aware_libtest:tests/package_aware_libtest.rs:recorded_capture_and_workspace_index_agree",
+          "fingerprint": "sha256:f2c27ae9c923eb130897fa57611204423b79830a8f56d7e9e0573ec85cd66909",
+          "rename_hint": "sha256:cbdb91e03e931a84db098aeca5633a10acfbd6c0c914241b00a03ce9ee50db88",
+          "revision": "sha256:8c4d778cc8ffef59ab9d8ee7b674b94e4bc7b8b37be8e75d74d2d3218b1e449e",
+          "explanation": "matched \"capture\", \"index\", \"record\", \"workspace\" in test name; matched \"ids\" in called identifiers",
+          "proposed_by": "linker",
+          "audit": {
+            "verdict": "challenged",
+            "revision": "sha256:8c4d778cc8ffef59ab9d8ee7b674b94e4bc7b8b37be8e75d74d2d3218b1e449e",
+            "notes": [
+              "unsupported test shape: assertion expression"
+            ]
+          }
+        },
+        {
+          "test_id": "libtest:package_aware_libtest:tests/package_aware_libtest.rs:rename_detection_never_picks_a_package_for_an_ambiguous_plain_link",
+          "fingerprint": "sha256:ce5d308ccd9412b6142b71fd514cf554d5d868b7798d458337fd3dcfdde0f8ca",
+          "rename_hint": "sha256:7d274d8926bc8c72d169ef6f6f356e4260f943907ecfc842917004bf28db0fed",
+          "revision": "sha256:8c4d778cc8ffef59ab9d8ee7b674b94e4bc7b8b37be8e75d74d2d3218b1e449e",
+          "explanation": "matched \"ambiguou\", \"detection\", \"link\", \"package\", \"plain\", \"rename\" in test name; matched \"link\", \"workspace\" in called identifiers; matched \"libtest\", \"rename\", \"unique\" in body literals",
+          "proposed_by": "linker",
+          "audit": {
+            "verdict": "challenged",
+            "revision": "sha256:8c4d778cc8ffef59ab9d8ee7b674b94e4bc7b8b37be8e75d74d2d3218b1e449e",
+            "notes": [
+              "unsupported test shape: statement is not a supported binding, call, or assertion",
+              "unsupported test shape: binding (requires one unannotated identifier and a supported expression)",
+              "unsupported test shape: statement is not a supported binding, call, or assertion",
+              "unsupported test shape: statement is not a supported binding, call, or assertion",
+              "unsupported test shape: statement is not a supported binding, call, or assertion"
+            ]
+          }
+        },
+        {
+          "test_id": "libtest:living_spec:src/lib.rs:core::test_results::package_tests::unique_outcomes_keep_plain_ids_with_package_context",
+          "fingerprint": "sha256:f700f575c58c5aa6de3d9e13dcd079e63fe425d3ec1fbe0dbc714f0b890dead7",
+          "rename_hint": "sha256:1b125b252655daa663bf53e5b76a91a8a981bd270ed2ac75cefbe119270b01ee",
+          "revision": "sha256:8c4d778cc8ffef59ab9d8ee7b674b94e4bc7b8b37be8e75d74d2d3218b1e449e",
+          "explanation": "matched \"ids\", \"keep\", \"package\", \"plain\", \"unique\" in test name; matched \"libtest\" in called identifiers; matched \"libtest\", \"unique\" in body literals",
+          "proposed_by": "linker",
+          "audit": {
+            "verdict": "accepted",
+            "revision": "sha256:8c4d778cc8ffef59ab9d8ee7b674b94e4bc7b8b37be8e75d74d2d3218b1e449e",
+            "notes": [
+              "A supported non-placeholder assertion touches requirement terms and required numeric inputs."
+            ]
+          }
+        }
+      ]
     }
   }
 }

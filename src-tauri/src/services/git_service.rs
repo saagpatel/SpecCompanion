@@ -1,6 +1,6 @@
+use crate::errors::AppError;
 use git2::Repository;
 use serde::Serialize;
-use crate::errors::AppError;
 
 #[derive(Debug, Serialize, Clone)]
 pub struct RepoInfo {
@@ -20,10 +20,7 @@ pub fn get_repo_info(path: &str) -> Result<RepoInfo, AppError> {
     let repo = Repository::open(path)?;
 
     let head = repo.head()?;
-    let branch = head
-        .shorthand()
-        .unwrap_or("HEAD")
-        .to_string();
+    let branch = head.shorthand().unwrap_or("HEAD").to_string();
 
     let commit = head.peel_to_commit()?;
     let commit_hash_full = commit.id().to_string();
@@ -41,9 +38,9 @@ pub fn get_repo_info(path: &str) -> Result<RepoInfo, AppError> {
         .to_string();
 
     let statuses = repo.statuses(None)?;
-    let is_dirty = statuses.iter().any(|s| {
-        s.status() != git2::Status::CURRENT && s.status() != git2::Status::IGNORED
-    });
+    let is_dirty = statuses
+        .iter()
+        .any(|s| s.status() != git2::Status::CURRENT && s.status() != git2::Status::IGNORED);
 
     Ok(RepoInfo {
         branch,
@@ -53,7 +50,10 @@ pub fn get_repo_info(path: &str) -> Result<RepoInfo, AppError> {
     })
 }
 
-pub fn get_changed_files(path: &str, since_commit: Option<&str>) -> Result<Vec<ChangedFile>, AppError> {
+pub fn get_changed_files(
+    path: &str,
+    since_commit: Option<&str>,
+) -> Result<Vec<ChangedFile>, AppError> {
     let repo = Repository::open(path)?;
     let mut changed = Vec::new();
 
@@ -70,7 +70,9 @@ pub fn get_changed_files(path: &str, since_commit: Option<&str>) -> Result<Vec<C
 
         diff.foreach(
             &mut |delta, _| {
-                let path = delta.new_file().path()
+                let path = delta
+                    .new_file()
+                    .path()
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default();
                 let status = match delta.status() {
@@ -86,7 +88,9 @@ pub fn get_changed_files(path: &str, since_commit: Option<&str>) -> Result<Vec<C
                 });
                 true
             },
-            None, None, None,
+            None,
+            None,
+            None,
         )?;
     } else {
         // No base commit — show working directory changes
@@ -94,15 +98,20 @@ pub fn get_changed_files(path: &str, since_commit: Option<&str>) -> Result<Vec<C
         for entry in statuses.iter() {
             if let Ok(path) = entry.path() {
                 let st = entry.status();
-                let status = if st.contains(git2::Status::WT_NEW) || st.contains(git2::Status::INDEX_NEW) {
-                    "added"
-                } else if st.contains(git2::Status::WT_DELETED) || st.contains(git2::Status::INDEX_DELETED) {
-                    "deleted"
-                } else if st.contains(git2::Status::WT_RENAMED) || st.contains(git2::Status::INDEX_RENAMED) {
-                    "renamed"
-                } else {
-                    "modified"
-                };
+                let status =
+                    if st.contains(git2::Status::WT_NEW) || st.contains(git2::Status::INDEX_NEW) {
+                        "added"
+                    } else if st.contains(git2::Status::WT_DELETED)
+                        || st.contains(git2::Status::INDEX_DELETED)
+                    {
+                        "deleted"
+                    } else if st.contains(git2::Status::WT_RENAMED)
+                        || st.contains(git2::Status::INDEX_RENAMED)
+                    {
+                        "renamed"
+                    } else {
+                        "modified"
+                    };
                 changed.push(ChangedFile {
                     path: path.to_string(),
                     status: status.to_string(),

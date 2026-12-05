@@ -12,7 +12,7 @@
 - Replace pass-equals-coverage reporting with evidence-backed `VERIFIED`, `PARTIAL`, `FAILED`, and `UNKNOWN` classifications.
 - Add stable source-linked requirements, placeholder assertion rejection, deterministic JavaScript/TypeScript and Python evidence, and bounded test execution.
 - Add exact evidence trails and explanatory accessible report states.
-- Add explicit contained repository-test linkage and bounded Vitest/unittest execution, proven against real TypeScript and Python projects on disposable copies.
+- Add explicit contained repository-test linkage and bounded Vitest/unittest execution. Desktop dogfood acceptance uses checked-in TypeScript/Vitest and Python/pytest fixtures.
 
 All notable changes to this project will be documented in this file.
 

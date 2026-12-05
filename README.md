@@ -78,11 +78,12 @@ pnpm exec lhci collect --config=.lighthouserc.json
 pnpm exec lhci assert --config=.lighthouserc.json
 ```
 
-These collect/assert steps keep reports local. `pnpm ui:test:lighthouse` uses
-`lhci autorun`, whose checked-in upload target is temporary public storage; it
-uploads reports externally. `pnpm test` includes that upload via the complete UI
-gate, so it requires explicit approval for the external operation and is not an
-offline smoke or a Rust test command.
+`pnpm ui:test:lighthouse` builds the UI and runs `lhci autorun`, which writes
+reports to `.lighthouseci/` by default. `pnpm test` includes this check. The
+Lighthouse workflow saves the reports as the `lighthouse-reports` artifact.
+To publish a temporary public link for a single run, use
+`LHCI_UPLOAD__TARGET=temporary-public-storage pnpm ui:test:lighthouse`.
+
 Use disposable code/spec fixtures with no API key; do not select personal source
 trees or enable Claude generation for an offline smoke. Browser-preview fixtures
 are separate from native desktop packaging and human acceptance.

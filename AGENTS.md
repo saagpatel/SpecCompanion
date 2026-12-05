@@ -47,7 +47,7 @@ pnpm tauri dev
 
 Node 20.19+, 22.13+ (not 23), or 24+ (CI uses Node 20). For Claude-assisted test generation, enter an API key on the in-app Settings page; the app does not read an `ANTHROPIC_API_KEY` environment variable. Everything else works offline without a key.
 
-Verification: see the README Verification section and `.codex/verify.commands`. `pnpm test` runs the full UI gate, including `lhci autorun`, which uploads Lighthouse reports externally; use `pnpm ui:gate:static` and `cargo test --locked --manifest-path src-tauri/Cargo.toml` for offline checks.
+See the README Verification section and `.codex/verify.commands`. `pnpm test` runs the full UI gate, including `lhci autorun`, which writes reports to `.lighthouseci/` by default. To publish a temporary public link for one run, use `LHCI_UPLOAD__TARGET=temporary-public-storage pnpm ui:test:lighthouse`. For focused offline checks, use `pnpm ui:gate:static` and `cargo test --locked --manifest-path src-tauri/Cargo.toml`.
 
 ## Known Risks
 

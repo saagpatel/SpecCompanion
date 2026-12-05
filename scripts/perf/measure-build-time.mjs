@@ -11,6 +11,11 @@ if (!npmExecPath) {
 // developer machines. Use an odd-sized median so one slow process launch cannot
 // turn an otherwise unchanged build into a false regression; compare-metric.mjs
 // also compares the fastest samples. PERF_BUILD_SAMPLES asks for more repeats.
+// npm and older pnpm expose a JavaScript entry point; pnpm 12 exposes a native
+// executable, which must be run directly rather than through node.
+const launcher = /\.[cm]?js$/.test(npmExecPath)
+  ? { command: process.execPath, args: [npmExecPath] }
+  : { command: npmExecPath, args: [] };
 const requested = Number(process.env.PERF_BUILD_SAMPLES ?? 3);
 if (!Number.isInteger(requested) || requested < 3 || requested % 2 === 0) {
   console.error("PERF_BUILD_SAMPLES must be an odd integer of at least 3.");
@@ -22,7 +27,7 @@ let failedStatus = 0;
 
 for (let sample = 0; sample < sampleCount; sample += 1) {
   const start = performance.now();
-  const result = spawnSync(process.execPath, [npmExecPath, "run", "build"], {
+  const result = spawnSync(launcher.command, [...launcher.args, "run", "build"], {
     stdio: "inherit",
   });
   samplesMs.push(Math.round(performance.now() - start));

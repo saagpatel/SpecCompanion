@@ -22,7 +22,7 @@
     "ui:test:visual": "playwright test tests/ui --grep @visual",
     "ui:test:a11y": "playwright test tests/ui --grep @a11y",
     "ui:test:lighthouse-ready": "node --test scripts/lighthouse/ready-pattern.test.mjs",
-    "ui:test:perf-compare": "node --test scripts/perf/compare-metric.test.mjs",
+    "ui:test:perf-compare": "node --test scripts/perf/compare-metric.test.mjs scripts/perf/measure-build-time.test.mjs",
     "ui:test:lighthouse": "pnpm build && lhci autorun --config=.lighthouserc.json",
     "workflow:smoke": "cargo test --manifest-path src-tauri/Cargo.toml desktop_workflow_smoke_generates_executes_and_reports",
     "ui:gate:regression": "pnpm ui:test:visual && pnpm ui:test:a11y",

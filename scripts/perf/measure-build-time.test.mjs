@@ -30,16 +30,21 @@ function measureWith(stubName, stubSource) {
   }
 }
 
-test("a native package-manager executable is run directly", () => {
-  const { status, stderr, calls, result } = measureWith(
-    "pnpm",
-    '#!/bin/sh\necho "$*" >> calls.log\n',
-  );
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(calls, ["run build", "run build", "run build"]);
-  assert.equal(result.samplesMs.length, 3);
-  assert.equal(result.minMs, Math.min(...result.samplesMs));
-});
+// The native stub is a shell script, which Windows cannot execute directly.
+test(
+  "a native package-manager executable is run directly",
+  { skip: process.platform === "win32" },
+  () => {
+    const { status, stderr, calls, result } = measureWith(
+      "pnpm",
+      '#!/bin/sh\necho "$*" >> calls.log\n',
+    );
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(calls, ["run build", "run build", "run build"]);
+    assert.equal(result.samplesMs.length, 3);
+    assert.equal(result.minMs, Math.min(...result.samplesMs));
+  },
+);
 
 test("a JavaScript package-manager entry point is run through node", () => {
   const { status, stderr, calls } = measureWith(

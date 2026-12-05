@@ -375,7 +375,7 @@ fn python_command(
     #[cfg(target_os = "macos")]
     {
         let temp = RunTempDir::new(_project_root)?;
-        let policy = r#"(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "RUN_TMP")))"#;
+        let policy = r#"(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "RUN_TMP")))(allow file-write-data (literal "/dev/null"))"#;
         let mut binding = std::ffi::OsString::from("RUN_TMP=");
         binding.push(&temp.0);
         let mut command = Command::new("/usr/bin/sandbox-exec");
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(args[2], "-p");
         assert_eq!(
             args[3],
-            r#"(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "RUN_TMP")))"#
+            r#"(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "RUN_TMP")))(allow file-write-data (literal "/dev/null"))"#
         );
         assert_eq!(
             run.controls.filesystem_write,

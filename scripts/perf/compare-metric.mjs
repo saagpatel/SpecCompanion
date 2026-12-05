@@ -73,7 +73,7 @@ if (report.outcome === "noisy") {
   console.error(
     `Noisy ${metric}: aggregate ${(ratio * 100).toFixed(2)}%, fastest sample ` +
       `${(report.minRatio * 100).toFixed(2)}% (limit ${(limit * 100).toFixed(2)}%); only one is over. ` +
-      "Host load, not a regression; rerun with more samples (PERF_BUILD_SAMPLES) to confirm.",
+      "The estimates disagree, which host load can cause; rerun with more samples (PERF_BUILD_SAMPLES) to confirm.",
   );
 }
 

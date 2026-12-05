@@ -57,3 +57,18 @@ test("metrics without samples keep the plain ratio comparison", () => {
   assert.equal(bad.status, 1);
   assert.equal(bad.report.outcome, "regression");
 });
+
+test("a uniform slowdown over budget fails even against a noisy baseline", () => {
+  const noisyBaseline = build([4395, 6207, 2823]);
+  const slower = build([4395 * 1.2, 6207 * 1.2, 2823 * 1.2].map(Math.round));
+  const result = compare(noisyBaseline, slower, "buildMs", 0.15);
+  assert.equal(result.status, 1);
+  assert.equal(result.report.outcome, "regression");
+});
+
+test("timing samples do not change the comparison of a byte metric", () => {
+  const withSamples = (totalBytes) => ({ totalBytes, samplesMs: [1, 1, 1] });
+  const result = compare(withSamples(1000), withSamples(1100), "totalBytes", 0.08);
+  assert.equal(result.status, 1);
+  assert.equal(result.report.outcome, "regression");
+});

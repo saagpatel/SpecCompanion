@@ -29,25 +29,29 @@ const samplesOf = (file) =>
     ? file.samplesMs
     : null;
 
-// Wall-clock samples (build time) are dominated by host load, which only ever
-// slows a sample down. With samples on both sides, a run fails only when even
-// its fastest sample is over budget against the baseline's aggregate; when only
-// the current aggregate is over budget, the result is reported as noisy. (The
-// baseline's own fastest sample is not used: it can be a lucky outlier.)
-const baselineSamples = samplesOf(baseline);
-const currentSamples = samplesOf(current);
+// Wall-clock samples (build time) are dominated by host load. For a time
+// metric (name ending in "Ms") with samples on both sides, compare both the
+// aggregate and the fastest sample of each side. A real slowdown moves both
+// over budget and fails; when only one is over budget (one slow or lucky
+// sample, or a loaded host), the result is reported as noisy and passes.
+const timeMetric = metric.endsWith("Ms");
+const baselineSamples = timeMetric ? samplesOf(baseline) : null;
+const currentSamples = timeMetric ? samplesOf(current) : null;
 const ratio = ratioOf(b, c);
 let report;
 if (baselineSamples && currentSamples) {
+  const baselineMin = Math.min(...baselineSamples);
   const currentMin = Math.min(...currentSamples);
-  const minRatio = ratioOf(b, currentMin);
-  const outcome = minRatio > limit ? "regression" : ratio > limit ? "noisy" : "pass";
+  const minRatio = ratioOf(baselineMin, currentMin);
+  const over = [ratio > limit, minRatio > limit].filter(Boolean).length;
+  const outcome = over === 2 ? "regression" : over === 1 ? "noisy" : "pass";
   report = {
     metric,
     outcome,
     baseline: b,
     current: c,
     ratio,
+    baselineMin,
     currentMin,
     minRatio,
     baselineSamples,
@@ -67,14 +71,14 @@ console.log(JSON.stringify(report, null, 2));
 
 if (report.outcome === "noisy") {
   console.error(
-    `Noisy ${metric}: aggregate ${(ratio * 100).toFixed(2)}% over baseline, but the fastest sample is ` +
-      `${(report.minRatio * 100).toFixed(2)}% (limit ${(limit * 100).toFixed(2)}%). ` +
+    `Noisy ${metric}: aggregate ${(ratio * 100).toFixed(2)}%, fastest sample ` +
+      `${(report.minRatio * 100).toFixed(2)}% (limit ${(limit * 100).toFixed(2)}%); only one is over. ` +
       "Host load, not a regression; rerun with more samples (PERF_BUILD_SAMPLES) to confirm.",
   );
 }
 
 if (report.outcome === "regression") {
-  const shown = "minRatio" in report ? report.minRatio : ratio;
+  const shown = "minRatio" in report ? Math.min(ratio, report.minRatio) : ratio;
   console.error(
     `Regression on ${metric}: ${(shown * 100).toFixed(2)}% > ${(limit * 100).toFixed(2)}%`,
   );

@@ -281,13 +281,27 @@ mod tests {
                 linked.file_path.as_deref().expect("vitest path"),
                 &root.to_string_lossy(),
             ),
-            "pytest" => test_runner::run_pytest_test_with_attested_environment(
-                linked.file_path.as_deref().expect("pytest path"),
-                &root.to_string_lossy(),
-                None,
-                None,
-                Some("macos_isolated"),
-            ),
+            "pytest" => {
+                let environment = std::env::var("SPECCOMPANION_DOGFOOD_PYTHON_ENV").expect(
+                    "set SPECCOMPANION_DOGFOOD_PYTHON_ENV to an absolute pytest-capable venv path outside the repository",
+                );
+                let project_root = root.to_string_lossy();
+                let attested = test_runner::attest_python_environment(&project_root, &environment)
+                    .expect("attest dogfood Python environment");
+                let run = |fingerprint: &str| {
+                    test_runner::run_pytest_test_with_attested_environment(
+                        linked.file_path.as_deref().expect("pytest path"),
+                        &project_root,
+                        Some(&attested.root),
+                        Some(fingerprint),
+                        Some("macos_isolated"),
+                    )
+                };
+                let rejected = run("stale fingerprint").expect("check saved runtime identity");
+                assert_eq!(rejected.status, "runtime_unavailable");
+                assert!(rejected.stderr.contains("drifted after approval"));
+                run(&attested.fingerprint)
+            }
             other => panic!("unsupported dogfood framework: {other}"),
         }
         .expect("bounded dogfood execution");

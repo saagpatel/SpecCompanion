@@ -71,12 +71,15 @@ example `cargo check --locked --manifest-path src-tauri/Cargo.toml` and
 The desktop dogfood checks copy the two projects in `fixtures/dogfood/` to
 temporary directories. Each discovers and links one test file, runs its named
 case, and requires exactly one verified requirement. On macOS, use Node 22.13–22.x,
-24.x or 26+ and a `python3` on PATH with pytest installed outside the user site.
-Python verification uses the app's `sandbox-exec` isolation profile. From the
-repository root, install Vitest once in its fixture, then run both ignored tests:
+24.x or 26+ and a pytest-capable venv outside the repository. The Python test
+attests the venv at the absolute path in `SPECCOMPANION_DOGFOOD_PYTHON_ENV`
+and runs it with the desktop app's `macos_isolated` profile. From the repository
+root, set up the runners and run both ignored tests:
 
 ```bash
 npm install --prefix fixtures/dogfood/ts-vitest --no-package-lock --no-audit --no-fund
+export SPECCOMPANION_DOGFOOD_PYTHON_ENV="$(mktemp -d)"
+python3 -m venv "$SPECCOMPANION_DOGFOOD_PYTHON_ENV" && "$SPECCOMPANION_DOGFOOD_PYTHON_ENV/bin/pip" install pytest
 cargo test --locked --manifest-path src-tauri/Cargo.toml dogfood_fixture_ -- --ignored
 ```
 

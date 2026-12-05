@@ -396,7 +396,7 @@ fn python_command(
             output_limit: "applied".into(),
             process_tree_kill: "applied".into(),
             network: "denied".into(),
-            filesystem_write: format!("denied_except:{}", temp.0.display()),
+            filesystem_write: format!("denied_except:{},/dev/null", temp.0.display()),
             child_process: "not_enforced".into(),
         };
         Ok(PythonCommand {
@@ -1004,7 +1004,7 @@ mod tests {
         );
         assert_eq!(
             run.controls.filesystem_write,
-            format!("denied_except:{}", temp.display())
+            format!("denied_except:{},/dev/null", temp.display())
         );
         let other = prepare();
         assert_ne!(

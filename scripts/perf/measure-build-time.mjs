@@ -9,8 +9,14 @@ if (!npmExecPath) {
 
 // A single wall-clock sample is dominated by scheduler noise on shared CI and
 // developer machines. Use an odd-sized median so one slow process launch cannot
-// turn an otherwise unchanged build into a false regression.
-const sampleCount = 3;
+// turn an otherwise unchanged build into a false regression; compare-metric.mjs
+// also compares the fastest samples. PERF_BUILD_SAMPLES asks for more repeats.
+const requested = Number(process.env.PERF_BUILD_SAMPLES ?? 3);
+if (!Number.isInteger(requested) || requested < 3 || requested % 2 === 0) {
+  console.error("PERF_BUILD_SAMPLES must be an odd integer of at least 3.");
+  process.exit(2);
+}
+const sampleCount = requested;
 const samplesMs = [];
 let failedStatus = 0;
 
@@ -36,6 +42,7 @@ writeFileSync(
   JSON.stringify(
     {
       buildMs,
+      minMs: Math.min(...samplesMs),
       samplesMs,
       aggregation: "median",
       capturedAt: new Date().toISOString(),

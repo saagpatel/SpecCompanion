@@ -198,16 +198,13 @@ fn run_pytest_test_with_runtime_config(
         "--".into(),
         paths.test.to_string_lossy().into_owned(),
     ];
-    let (mut command, controls) = python_command(&python, &args, &paths.root, capability_profile)?;
-    command
+    let mut run = python_command(&python, &args, &paths.root, capability_profile)?;
+    run.command
         .env("PATH", safe_path(&paths.root, None))
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("NO_COLOR", "1");
-    with_control_receipt(
-        spawn_bounded(command, &paths.root, config, "PyTest")?,
-        &controls,
-    )
+    run.execute(&paths.root, config, "PyTest")
 }
 
 pub fn run_vitest_test_with_config(
@@ -289,17 +286,60 @@ fn run_unittest_test_with_runtime_config(
         "-v".into(),
         paths.test.to_string_lossy().into_owned(),
     ];
-    let (mut command, controls) = python_command(&python, &args, &paths.root, capability_profile)?;
-    command
+    let mut run = python_command(&python, &args, &paths.root, capability_profile)?;
+    run.command
         .env("PATH", safe_path(&paths.root, None))
         .env("PYTHONPATH", python_path)
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("NO_COLOR", "1");
-    with_control_receipt(
-        spawn_bounded(command, &paths.root, config, "unittest")?,
-        &controls,
-    )
+    run.execute(&paths.root, config, "unittest")
+}
+
+struct PythonCommand {
+    command: Command,
+    controls: ExecutionControls,
+    #[cfg(target_os = "macos")]
+    _temp_dir: Option<RunTempDir>,
+}
+
+impl PythonCommand {
+    fn execute(
+        self,
+        root: &Path,
+        config: RunnerConfig,
+        name: &str,
+    ) -> Result<ExecutionResult, AppError> {
+        let mut result = spawn_bounded(self.command, root, config, name)?;
+        result.execution_controls = self.controls;
+        Ok(result)
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct RunTempDir(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl RunTempDir {
+    fn new(project_root: &Path) -> Result<Self, AppError> {
+        use std::os::unix::fs::DirBuilderExt;
+        let parent = std::fs::canonicalize(std::env::temp_dir())?;
+        if parent.starts_with(project_root) {
+            return Err(AppError::InvalidInput(
+                "Isolated runner needs a temporary directory outside the project".into(),
+            ));
+        }
+        let path = parent.join(format!("spec-python-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for RunTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn python_command(
@@ -307,13 +347,13 @@ fn python_command(
     args: &[String],
     _project_root: &Path,
     profile: Option<&str>,
-) -> Result<(Command, ExecutionControls), AppError> {
+) -> Result<PythonCommand, AppError> {
     if profile != Some("macos_isolated") {
         let mut command = Command::new(python);
         command.args(args);
-        return Ok((
+        return Ok(PythonCommand {
             command,
-            ExecutionControls {
+            controls: ExecutionControls {
                 platform: std::env::consts::OS.into(),
                 isolation_backend: "none".into(),
                 profile: "bounded".into(),
@@ -324,7 +364,9 @@ fn python_command(
                 filesystem_write: "not_enforced".into(),
                 child_process: "not_enforced".into(),
             },
-        ));
+            #[cfg(target_os = "macos")]
+            _temp_dir: None,
+        });
     }
     #[cfg(not(target_os = "macos"))]
     return Err(AppError::InvalidInput(
@@ -332,17 +374,20 @@ fn python_command(
     ));
     #[cfg(target_os = "macos")]
     {
-        let temp = std::env::temp_dir();
-        let escape = |path: &Path| {
-            path.to_string_lossy()
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-        };
-        let policy = format!("(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"{}\"))", escape(&temp));
+        let temp = RunTempDir::new(_project_root)?;
+        let policy = r#"(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "RUN_TMP")))"#;
+        let mut binding = std::ffi::OsString::from("RUN_TMP=");
+        binding.push(&temp.0);
         let mut command = Command::new("/usr/bin/sandbox-exec");
         command
-            .args(["-p", &policy, python.to_string_lossy().as_ref()])
-            .args(args);
+            .arg("-D")
+            .arg(binding)
+            .args(["-p", policy])
+            .arg(python)
+            .args(args)
+            .env("TMPDIR", &temp.0)
+            .env("TEMP", &temp.0)
+            .env("TMP", &temp.0);
         let controls = ExecutionControls {
             platform: "macos".into(),
             isolation_backend: "sandbox-exec".into(),
@@ -351,19 +396,15 @@ fn python_command(
             output_limit: "applied".into(),
             process_tree_kill: "applied".into(),
             network: "denied".into(),
-            filesystem_write: format!("denied_except:{}", escape(&temp)),
+            filesystem_write: format!("denied_except:{}", temp.0.display()),
             child_process: "not_enforced".into(),
         };
-        Ok((command, controls))
+        Ok(PythonCommand {
+            command,
+            controls,
+            _temp_dir: Some(temp),
+        })
     }
-}
-
-fn with_control_receipt(
-    mut result: ExecutionResult,
-    controls: &ExecutionControls,
-) -> Result<ExecutionResult, AppError> {
-    result.execution_controls = controls.clone();
-    Ok(result)
 }
 
 #[derive(Debug)]
@@ -923,6 +964,56 @@ mod tests {
         .expect_err("changed inventory must expire trust");
         assert!(drift.contains("drifted after approval"));
         let _ = fs::remove_dir_all(environment);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn isolated_python_grants_writes_only_to_its_own_temp_directory() {
+        let fixture = Fixture::new();
+        let project = fs::canonicalize(&fixture.root).unwrap();
+        let prepare = || {
+            python_command(
+                Path::new("/usr/bin/python3"),
+                &[],
+                &project,
+                Some("macos_isolated"),
+            )
+            .expect("prepare isolated command")
+        };
+        let run = prepare();
+        let env: std::collections::HashMap<_, _> = run.command.get_envs().collect();
+        let temp = PathBuf::from(env[std::ffi::OsStr::new("TMPDIR")].expect("child TMPDIR"));
+        for key in ["TEMP", "TMP"] {
+            assert_eq!(env[std::ffi::OsStr::new(key)], Some(temp.as_os_str()));
+        }
+        assert_eq!(
+            temp.parent().unwrap(),
+            fs::canonicalize(std::env::temp_dir()).unwrap()
+        );
+        assert!(!temp.starts_with(&project));
+        let args: Vec<_> = run.command.get_args().collect();
+        assert_eq!(args[0], "-D");
+        assert_eq!(
+            args[1],
+            std::ffi::OsStr::new(&format!("RUN_TMP={}", temp.display()))
+        );
+        assert_eq!(args[2], "-p");
+        assert_eq!(
+            args[3],
+            r#"(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "RUN_TMP")))"#
+        );
+        assert_eq!(
+            run.controls.filesystem_write,
+            format!("denied_except:{}", temp.display())
+        );
+        let other = prepare();
+        assert_ne!(
+            other.controls.filesystem_write,
+            run.controls.filesystem_write
+        );
+        fs::write(temp.join("pytest-output"), b"captured").expect("write scratch file");
+        drop(run);
+        assert!(!temp.exists());
     }
 
     #[cfg(target_os = "macos")]

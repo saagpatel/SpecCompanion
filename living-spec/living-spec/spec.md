@@ -18,6 +18,7 @@
 ## Scoring and runner
 
 - [LS-012] The libtest adapter scopes a repeated test name to its binary and documentation test target.
+- [LS-034] The recorded libtest capture and workspace index qualify whole-ID collisions by package and keep unique IDs plain. Rename detection leaves a link to an ambiguous plain ID unresolved.
 - [LS-013] The JUnit adapter preserves failed and skipped testcase outcomes.
 - [LS-014] The scorer requires both the link and audit revisions to match the current line.
 - [LS-015] A changed test is re-audited against its current source before scoring.

@@ -41,6 +41,30 @@ fn verdict(requirement: &str, entry: &TestEntry) -> Audit {
     let spec = Spec::parse(&format!("- [R-001] {requirement}")).unwrap();
     audit(&spec.lines[0], &link(entry), entry)
 }
+
+#[test]
+fn indexes_dogfood_fixture_ids_without_runners() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/dogfood");
+    for (fixture, expected) in [
+        (
+            "ts-vitest",
+            "vitest:tests:tests/seats.test.ts:overbooking leaves zero seats",
+        ),
+        (
+            "py-pytest",
+            "pytest:tests:tests/test_initials.py:test_initials_ignore_extra_spaces",
+        ),
+    ] {
+        let index = TestIndex::build(&fixtures.join(fixture)).expect("index dogfood fixture");
+        let ids: Vec<_> = index
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(ids, [expected], "{fixture}");
+    }
+}
+
 #[test]
 fn indexes_all_languages_with_scoped_names_and_source_spans() {
     let dir = tempfile::tempdir().unwrap();

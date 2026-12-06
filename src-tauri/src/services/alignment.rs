@@ -460,7 +460,7 @@ const PYTHON_REQUIRED_CONTROLS: [&str; 8] = [
     "output_limit=applied",
     "process_tree_kill=applied",
     "network=denied",
-    "filesystem_write=denied_except:<temporary-directory>",
+    "filesystem_write=denied_except:<temporary-directory>,/dev/null",
 ];
 
 fn missing_enforcement_controls(controls: &crate::models::test::ExecutionControls) -> Vec<String> {

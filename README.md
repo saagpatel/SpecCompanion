@@ -68,6 +68,25 @@ builds the UI. Rust check/format commands must target the nested manifest, for
 example `cargo check --locked --manifest-path src-tauri/Cargo.toml` and
 `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`.
 
+The desktop dogfood checks copy the two projects in `fixtures/dogfood/` to
+temporary directories. Each discovers and links one test file, runs its named
+case, and requires exactly one verified requirement. On macOS, use Node 22.13–22.x,
+24.x or 26+ and a pytest-capable venv outside the repository. The Python test
+attests the venv at the absolute path in `SPECCOMPANION_DOGFOOD_PYTHON_ENV`
+and runs it with the desktop app's `macos_isolated` profile. From the repository
+root, set up the runners and run both ignored tests:
+
+```bash
+npm install --prefix fixtures/dogfood/ts-vitest --no-package-lock --no-audit --no-fund
+export SPECCOMPANION_DOGFOOD_PYTHON_ENV="$(mktemp -d)"
+python3 -m venv "$SPECCOMPANION_DOGFOOD_PYTHON_ENV" && "$SPECCOMPANION_DOGFOOD_PYTHON_ENV/bin/pip" install pytest
+cargo test --locked --manifest-path src-tauri/Cargo.toml dogfood_fixture_ -- --ignored
+```
+
+The tests use the installed runners offline. To check both stable test IDs
+without installing either runner, run
+`cargo test --locked --manifest-path living-spec/Cargo.toml --test agents indexes_dogfood_fixture_ids_without_runners -- --exact`.
+
 For UI or report changes, install Chromium with `pnpm exec playwright install chromium`
 and run `pnpm ui:gate:regression` (visual/accessibility fixtures). Playwright starts
 its loopback browser-preview server. For local Lighthouse checks, run:
@@ -78,11 +97,12 @@ pnpm exec lhci collect --config=.lighthouserc.json
 pnpm exec lhci assert --config=.lighthouserc.json
 ```
 
-These collect/assert steps keep reports local. `pnpm ui:test:lighthouse` uses
-`lhci autorun`, whose checked-in upload target is temporary public storage; it
-uploads reports externally. `pnpm test` includes that upload via the complete UI
-gate, so it requires explicit approval for the external operation and is not an
-offline smoke or a Rust test command.
+`pnpm ui:test:lighthouse` builds the UI and runs `lhci autorun`, which writes
+reports to `.lighthouseci/` by default. `pnpm test` includes this check. The
+Lighthouse workflow saves the reports as the `lighthouse-reports` artifact.
+To publish a temporary public link for a single run, use
+`LHCI_UPLOAD__TARGET=temporary-public-storage pnpm ui:test:lighthouse`.
+
 Use disposable code/spec fixtures with no API key; do not select personal source
 trees or enable Claude generation for an offline smoke. Browser-preview fixtures
 are separate from native desktop packaging and human acceptance.
@@ -141,26 +161,41 @@ cargo test --offline --locked 2>&1 | tee target/test-output.txt
 cargo run --offline --locked -q -- score living-spec --results target/test-output.txt --format libtest --tests .
 ```
 
-Libtest ids normally use `libtest:{target}:{file}:{name}`, for example
-`libtest:integration:tests/integration.rs:smoke`. When workspace packages share
-that entire id, capture Cargo package metadata alongside the harness output:
+### Test ID contract (stable)
+
+A scoped libtest ID uses `libtest:{target}:{file}:{name}`. If workspace packages
+produce the same **entire ID**, each colliding test uses
+`libtest:{package}/{target}:{file}:{name}`. For example, two packages' `smoke`
+tests become `libtest:alpha/integration:tests/integration.rs:smoke` and
+`libtest:beta/integration:tests/integration.rs:smoke`. Every unique ID stays
+plain, including `libtest:integration:tests/integration.rs:unique` in that run.
+Package names retain their hyphens. Mutation baselines use the same IDs.
+
+Capture Cargo package metadata alongside the harness output when packages share an ID.
 
 ```sh
 cargo test --workspace --offline --message-format=json 2>&1 | tee out.txt
 living-spec score <spec-dir> --results out.txt --format libtest --tests <workspace-root>
 ```
 
-Only colliding ids become `libtest:{package}/{target}:{file}:{name}`, for example
-`libtest:alpha/integration:tests/integration.rs:smoke` and
-`libtest:beta/integration:tests/integration.rs:smoke`. Package names retain their
-hyphens; unique tests keep their existing plain ids. Both the capture and source
-scan must cover the same workspace tests. Cargo compiler-artifact records bind
-packages to the hashed executable names in the Running headers; retain those
-records in the stored results file so freshness checks can reproduce the ids.
-A plain capture without package artifacts still rejects duplicate ids. Links to
-the now-ambiguous plain id do not resolve to either package, and rename detection
-does not pick one for them either; update them to the qualified ids. The mutation
-tier runs qualified ids like plain ones.
+The capture and source scan must cover the same workspace tests. Retain the Cargo
+`compiler-artifact` records in the results file. They bind each package to the
+hashed executable in its `Running` header so freshness checks can reproduce the
+IDs. The adapter rejects duplicate IDs when the capture lacks package artifacts.
+
+A stored link whose plain ID becomes ambiguous stays unresolved, even if its
+rename hint matches just one package. Update the link to the intended qualified
+ID. For an ordinary rename, a unique matching hint can still resolve an old
+plain ID to a qualified ID. Changing either ID shape requires a migration of
+stored test IDs and rename links.
+
+In the [package-aware libtest tests](living-spec/tests/package_aware_libtest.rs),
+`recorded_capture_and_workspace_index_agree` checks both colliding IDs and the
+unique ID in the same run. `rename_detection_never_picks_a_package_for_an_ambiguous_plain_link`
+checks both rename outcomes. The adapter unit test `unique_outcomes_keep_plain_ids_with_package_context`
+also checks that package metadata alone leaves a unique ID plain.
+
+### Linking and scoring
 
 From the crate directory, `living-spec link living-spec --tests . --write` proposes links for review; `living-spec audit living-spec --tests .` reports its conservative assertion audit. Add `--write` to audit to rebind and save only existing links against current requirements and source, including challenged verdicts; it does not add linker proposals. Hand-reviewed links use `proposed_by: human` and bind both the test fingerprint and the current requirement revision. `score` accepts libtest or JUnit results, optional `--commit SHA`, and `--html out.html`; `rescore` uses the same pipeline. `living-spec render living-spec --out spec.html` renders saved evidence. The [Boundary Cases](living-spec/BOUNDARY.md) and [Quantifier Map](living-spec/QUANTIFIER.md) guides describe their annotations and standalone exports. `living-spec deps report living-spec --status living-spec/status.json` explains dependency impacts.
 

@@ -13,48 +13,32 @@
 - Inherit global git, review/fix, testing, docs, UI, security, skill-use, and reporting gates from `~/.codex/AGENTS.md` and active session instructions.
 - Use `.codex/verify.commands` and `.codex/scripts/run_verify_commands.sh` as this repo-local verification authority when present.
 
-<!-- portfolio-context:start -->
+## What This Project Does
 
-# Portfolio Context
+Spec Companion is a Tauri 2 desktop app that extracts source-linked requirements from Markdown, scans JavaScript, TypeScript, and Python for implementation evidence, and runs linked or generated tests locally. The alignment report records verified, partial, failed, and unknown outcomes. A verified requirement needs deterministic implementation evidence, an exact requirement trace, a meaningful assertion, and a passing execution. The app stores its data locally in SQLite.
 
-## What This Project Is
+Test templates work offline. Optional Claude-assisted generation uses an API key entered in the app's Settings page.
 
-SpecCompanion is an active local project in the ~/Projects portfolio.
+Living Spec is a separate Rust CLI for linking requirements to executable tests and scoring saved evidence. It runs offline and has its own tests and CI workflow.
 
-## Current State
+## Build and Verify
 
-Portfolio truth currently marks this project as `active` with `boilerplate` context. Phase 104 recovered minimum-viable context so future sessions can resume without rediscovery.
-
-## Stack
-
-| Layer               | Technology                                     |
-| ------------------- | ---------------------------------------------- |
-| Desktop shell       | Tauri 2                                        |
-| Frontend            | React, TypeScript, Tailwind CSS                |
-| Requirement parsing | Rust + `pulldown-cmark` (AST-based, not regex) |
-| Evidence slice      | JavaScript/TypeScript and Python               |
-| Test generation     | Jest and PyTest (offline templates or Claude)  |
-| Test execution      | Bounded Rust subprocess runner (Jest, Vitest, PyTest, `unittest`) |
-| LLM integration     | Anthropic Claude API (optional)                |
-| Storage             | SQLite (local app data dir)                    |
-
-## How To Run
+Use Node 20.x (20.19 or newer), 22.x (22.13 or newer), or 24+ and pnpm 10. The desktop crate requires Rust 1.95 or newer and the Tauri platform prerequisites linked in the [README](README.md).
 
 ```bash
-pnpm install --frozen-lockfile   # pnpm-lock.yaml is the only lockfile; CI uses pnpm 10
+pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-Node 20.19+, 22.13+ (not 23), or 24+ (CI uses Node 20). For Claude-assisted test generation, enter an API key on the in-app Settings page; the app does not read an `ANTHROPIC_API_KEY` environment variable. Everything else works offline without a key.
+- `pnpm build:ui` type-checks and builds the frontend. On macOS, desktop CI builds the debug app bundle with `pnpm tauri build --debug --bundles app`.
+- `pnpm ui:gate:static` runs frontend lint, type checking, and script tests. `pnpm test` also runs the browser regression and Lighthouse checks.
+- The desktop CI test job runs `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` and `cargo test --locked --manifest-path src-tauri/Cargo.toml`.
+- `make living-spec-test` runs the CLI checks and tests. `make verify` runs that suite and scores a scratch copy of its dogfood spec.
 
-See the README Verification section and `.codex/verify.commands`. `pnpm test` runs the full UI gate, including `lhci autorun`, which writes reports to `.lighthouseci/` by default. To publish a temporary public link for one run, use `LHCI_UPLOAD__TARGET=temporary-public-storage pnpm ui:test:lighthouse`. For focused offline checks, use `pnpm ui:gate:static` and `cargo test --locked --manifest-path src-tauri/Cargo.toml`.
+See the [README verification section](README.md#verification) for the full desktop and UI gate, browser setup, and the desktop dogfood fixtures.
 
-## Known Risks
+## Where Things Live
 
-- This repo only has minimum-viable recovery context today; deeper handoff details may still live in the README and supporting docs.
-
-## Next Recommended Move
-
-Use this context plus the README and supporting docs to resume the next active task, then promote the repo beyond minimum-viable by capturing a dedicated handoff, roadmap, or discovery artifact.
-
-<!-- portfolio-context:end -->
+- `src/` contains the React UI. `src/App.tsx` defines the routes and `src/lib/api.ts` wraps Tauri commands. Browser regression tests live in `tests/ui/`.
+- `src-tauri/src/commands/` contains the Tauri command handlers. `src-tauri/src/services/` handles requirement parsing, evidence scanning, test execution, and alignment. `src-tauri/src/db/` owns SQLite storage.
+- `fixtures/dogfood/` holds the desktop evidence fixtures. `living-spec/` holds the CLI crate, its integration tests in `living-spec/tests/`, and its own scored spec in `living-spec/living-spec/`.

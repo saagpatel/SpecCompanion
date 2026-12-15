@@ -25,8 +25,8 @@ Built with Tauri v2 (Rust backend, React frontend). Runs locally, works offline,
 
 ### Prerequisites
 
-- Node.js 22.19+ (22.x) or 24+ (CI uses Node 24)
-- pnpm 10 (`pnpm-lock.yaml` is the only lockfile)
+- Node.js 22.19+ (22.x) or 24+ (UI, desktop and Lighthouse CI use Node 24)
+- pnpm 10 for local development (`pnpm-lock.yaml` is the only lockfile)
 - Rust stable toolchain (`rustup`)
 - Tauri system dependencies: [tauri.app/start/prerequisites](https://tauri.app/start/prerequisites/)
 
@@ -54,7 +54,9 @@ pnpm tauri dev
 
 ## Verification
 
-Use the repository root, Node 22.19+ (22.x) or 24+ and pnpm 10 (matching CI), plus Rust and
+Shared performance CI workflows use Node 22 and pnpm 11.5.2. UI, desktop and Lighthouse CI use Node 24 and pnpm 10.
+
+Use the repository root, Node 22.19+ (22.x) or 24+ and pnpm 10, plus Rust and
 [Tauri platform prerequisites](https://tauri.app/start/prerequisites/). Install
 with `pnpm install --frozen-lockfile --ignore-scripts` for an isolated audit;
 normal development installation runs Husky and may configure Git hooks.

@@ -12,3 +12,5 @@ overrides:
   "compression@^1": 1.8.2
   "proxy-addr@^2": 2.0.8
   "source-map-js@^1": 1.2.4
+  "puppeteer-core@^26": 26.1.0
+  "quickjs-wasi@^3": 3.8.0

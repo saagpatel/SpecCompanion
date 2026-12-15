@@ -25,7 +25,7 @@ Built with Tauri v2 (Rust backend, React frontend). Runs locally, works offline,
 
 ### Prerequisites
 
-- Node.js 20.19+, 22.13+ (not 23), or 24+ (CI uses Node 20)
+- Node.js 22.19+ (22.x) or 24+ (CI uses Node 24)
 - pnpm 10 (`pnpm-lock.yaml` is the only lockfile)
 - Rust stable toolchain (`rustup`)
 - Tauri system dependencies: [tauri.app/start/prerequisites](https://tauri.app/start/prerequisites/)
@@ -54,7 +54,7 @@ pnpm tauri dev
 
 ## Verification
 
-Use the repository root, Node 20.x (at least 20.19), 22.13+ or 24+ and pnpm 10 (matching CI), plus Rust and
+Use the repository root, Node 22.19+ (22.x) or 24+ and pnpm 10 (matching CI), plus Rust and
 [Tauri platform prerequisites](https://tauri.app/start/prerequisites/). Install
 with `pnpm install --frozen-lockfile --ignore-scripts` for an isolated audit;
 normal development installation runs Husky and may configure Git hooks.
@@ -70,7 +70,7 @@ example `cargo check --locked --manifest-path src-tauri/Cargo.toml` and
 
 The desktop dogfood checks copy the two projects in `fixtures/dogfood/` to
 temporary directories. Each discovers and links one test file, runs its named
-case, and requires exactly one verified requirement. On macOS, use Node 22.13–22.x,
+case, and requires exactly one verified requirement. On macOS, use Node 22.19–22.x,
 24.x or 26+ and a pytest-capable venv outside the repository. The Python test
 attests the venv at the absolute path in `SPECCOMPANION_DOGFOOD_PYTHON_ENV`
 and runs it with the desktop app's `macos_isolated` profile. From the repository

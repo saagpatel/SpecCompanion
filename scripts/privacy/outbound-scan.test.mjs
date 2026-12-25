@@ -74,3 +74,10 @@ test("local addresses and XML namespaces are not outside addresses", () => {
     '"http://127.0.0.1:4105/" "http://localhost:1420" "http://www.w3.org/2000/svg"';
   assert.deepEqual(findUndeclared(app), []);
 });
+
+test("shipped code may not load a test file, because those are not read", () => {
+  assert.match(
+    withFile("src/App.tsx", '\nimport "./pages/Settings.test";').join(),
+    /App\.tsx loads a test file/,
+  );
+});

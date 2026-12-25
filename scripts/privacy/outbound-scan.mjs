@@ -10,6 +10,9 @@ import { join, relative, sep } from "node:path";
 const SHIPPED = ["src", "src-tauri/src", "src-tauri/capabilities", "src-tauri/build.rs", "public"];
 const SHIPPED_FILES = ["index.html", "src-tauri/tauri.conf.json", "src-tauri/Info.plist"];
 const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json|html|css|svg|plist|toml)$/;
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+const IMPORTS_TEST =
+  /\b(from|import|require)\b[\s(]*["'`][^"'`\n]*\.(test|spec)(\.[cm]?[jt]sx?)?["'`]/;
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 const NAMESPACE = /^https?:\/\/www\.w3\.org\/(1999|2000)\/[\w/]+$/;
 
@@ -43,7 +46,7 @@ function walk(path, out = []) {
     return out;
   }
   if (stat.isDirectory()) for (const name of readdirSync(path)) walk(join(path, name), out);
-  else if (TEXT_FILE.test(path)) out.push(path);
+  else if (TEXT_FILE.test(path) && !TEST_FILE.test(path)) out.push(path);
   return out;
 }
 
@@ -90,12 +93,17 @@ export function findUndeclared({ outbound, files, dependencies }) {
 
   for (const [file, text] of Object.entries(files)) {
     if (file === "src/lib/outbound.json") continue;
+    if (IMPORTS_TEST.test(text)) {
+      problems.push(`${file} loads a test file, which this check does not read`);
+    }
     for (const [url, , rest] of text.matchAll(URL_TEXT)) {
       if (notContacted.includes(url) || NAMESPACE.test(url)) continue;
       const host = rest.replace(/^[^/@]*@/, "").match(/^(\[[^\]]*\]|[^/:?#]*)/)[0];
       checkHost(file, host || "(built at run time)", url);
     }
-    for (const [, host] of text.matchAll(BARE_DOMAIN)) checkHost(file, host, host);
+    for (const [, host] of text.matchAll(BARE_DOMAIN)) {
+      if (!notContacted.includes(host)) checkHost(file, host, host);
+    }
     for (const [, host] of text.matchAll(BARE_IP)) checkHost(file, host, host);
 
     const calls = NETWORK_CALLS.reduce((n, re) => n + [...text.matchAll(re)].length, 0);

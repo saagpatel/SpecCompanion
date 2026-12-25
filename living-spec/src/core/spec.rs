@@ -30,7 +30,7 @@ impl std::error::Error for SpecError {}
 impl Spec {
     /// Parse bracketed IDs at the start of Markdown list items.
     pub fn parse(source: &str) -> Result<Self, SpecError> {
-        let ids = Regex::new(r"^[A-Z][A-Z0-9]*-[0-9]{3,}$").unwrap();
+        let ids = Regex::new(r"^[A-Z][A-Z0-9]*-[0-9]{4,}$").unwrap();
         let items = Regex::new(r"^\s*(?:[-+*]|[0-9]+[.)])\s+(.*)$").unwrap();
         let heading = Regex::new(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$").unwrap();
         let mut result = Self::default();

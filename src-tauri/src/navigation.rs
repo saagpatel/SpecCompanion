@@ -13,7 +13,7 @@ fn is_own_page(url: &Url, dev: bool) -> bool {
         ("tauri", Some("localhost")) => true,
         // Windows and Android serve the app from here.
         ("http" | "https", Some("tauri.localhost")) => true,
-        ("http", Some("localhost")) => dev && url.port() == Some(1420),
+        ("http", Some("localhost")) => dev && url.port() == Some(1421),
         // A file the app made itself, such as an exported report. Linux asks before saving it.
         ("blob", _) => Url::parse(url.path())
             .is_ok_and(|made_by| made_by.scheme() != "blob" && is_own_page(&made_by, dev)),

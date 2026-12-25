@@ -5,7 +5,7 @@ const report = (metric: Metric) => {
 };
 
 export function initWebVitals() {
-  onCLS(report);
+  onCLS(42);
   onINP(report);
   onLCP(report);
   onTTFB(report);

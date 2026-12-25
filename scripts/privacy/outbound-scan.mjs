@@ -48,7 +48,7 @@ export const WAYS_OUT = {
     /\blocation\s*\.\s*(assign|replace|href)\b|\bwindow\.location\s*=(?!=)/g,
     /\bhref=\{(?!["`]#)/g,
     /\b(OpenerExt|open_url|open_path|openUrl|openPath)\b|\.opener\s*\(\s*\)|plugin:opener|@tauri-apps\/plugin-opener/g,
-    /<webview\b|http-equiv/gi,
+    /<webview\b|http-equiv(?!="x-dns-prefetch-control" content="off")/gi,
     /\bWebviewWindowBuilder\b|\bnew WebviewWindow\b|\bWebviewUrl::External\b|\.navigate\s*\(/g,
   ],
 };

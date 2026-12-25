@@ -3,7 +3,7 @@
     {
       "name": "Anthropic",
       "host": "api.anthropic.com",
-      "sends": "The requirement you picked (its text, ID, section, type and priority), the test framework, the names, kinds and file paths of up to 30 symbols from the codebase, and your API key.",
+      "sends": "The requirement you picked (its text, ID, section, type and priority), the name of the test framework, and your API key. Nothing from your code.",
       "when": "Only when you generate tests in LLM (Claude API) mode. One request for each requirement."
     }
   ],
@@ -80,7 +80,12 @@
     "limits": {
       "src-tauri/src/lib.rs": [".plugin(navigation::guard())"],
       "src-tauri/src/navigation.rs": [".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"],
-      "src/components/spec/SpecViewer.tsx": ["img: ({ alt }) =>", "[Picture not loaded"]
+      "src/components/spec/SpecViewer.tsx": ["img: ({ alt }) =>", "[Picture not loaded"],
+      "src-tauri/src/services/llm_generator.rs": [
+        "let client = client()?;",
+        "build_prompt(requirement, framework)"
+      ],
+      "index.html": ["http-equiv=\"x-dns-prefetch-control\" content=\"off\""]
     }
   }
 }

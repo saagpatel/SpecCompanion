@@ -10,13 +10,15 @@ const read = (path) => readFileSync(join(root, path), "utf8");
 const CONFIG = "src-tauri/tauri.conf.json";
 const SENDER = "src-tauri/src/services/llm_generator.rs";
 
+const SHIPPED = readShipped(root);
+const PACKAGES = dependencyNames(read("package.json"), read("src-tauri/Cargo.toml"), SHIPPED);
+
 /** The app as it is. `change` may alter its files, its record or its packages. */
 function problems(change = () => {}) {
-  const files = readShipped(root);
   const app = {
-    files,
+    files: { ...SHIPPED },
     outbound: JSON.parse(read("src/lib/outbound.json")),
-    dependencies: dependencyNames(read("package.json"), read("src-tauri/Cargo.toml"), files),
+    dependencies: [...PACKAGES],
   };
   change(app);
   return findUndeclared(app).join("\n");
@@ -292,6 +294,9 @@ test("the app's own limits have to stay", () => {
     ["src-tauri/src/lib.rs", ".plugin(navigation::guard())", ""],
     ["src-tauri/src/navigation.rs", "|_, url| is_own_page(url, tauri::is_dev())", "|_, _| true"],
     ["src/components/spec/SpecViewer.tsx", "img: ({ alt })", "b: ({ alt })"],
+    [SENDER, "build_prompt(requirement, framework)", "build_prompt(requirement, framework, code)"],
+    [SENDER, "let client = client()?;", "let client = other()?;"],
+    ["index.html", 'content="off"', 'content="on"'],
   ]) {
     const without = problems(({ files }) => {
       assert.ok(files[file].includes(before), before);

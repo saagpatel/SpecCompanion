@@ -340,11 +340,12 @@ fn extract_method_name_before_paren(line: &str) -> Option<String> {
     let before = line[..paren].trim();
     let candidate = before.split_whitespace().last()?;
     let cleaned = candidate.trim_matches(|c: char| c == '<' || c == '>' || c == ':' || c == ',');
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned.to_string())
-    }
+    // Only a real name: the line may also hold a text with a bracket in it, such as a password.
+    let is_name = cleaned.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
+        && cleaned
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+    is_name.then(|| cleaned.to_string())
 }
 
 fn extract_after_keyword(line: &str, keyword: &str) -> Option<String> {
@@ -430,6 +431,18 @@ fn is_comment_line(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_with_a_bracket_is_not_a_method_name() {
+        let line = |text| extract_method_name_before_paren(text);
+        assert_eq!(line(r#"String k = "hunter2 (old)";"#), None);
+        assert_eq!(
+            line("public List<String> findAll()"),
+            Some("findAll".into())
+        );
+        assert_eq!(line("static void $run_2(int a)"), Some("$run_2".into()));
+        assert_eq!(line("int 2nd("), None);
+    }
 
     // ============ JavaScript/TypeScript Tests ============
     #[test]

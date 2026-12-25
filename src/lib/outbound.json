@@ -3,18 +3,20 @@
     {
       "name": "Anthropic",
       "host": "api.anthropic.com",
-      "sends": "The requirement you picked (its text, ID, section, type and priority), the names, kinds and file paths of up to 30 symbols from the codebase, and your API key.",
+      "sends": "The requirement you picked (its text, ID, section, type and priority), the test framework, the names, kinds and file paths of up to 30 symbols from the codebase, and your API key.",
       "when": "Only when you generate tests in LLM (Claude API) mode. One request for each requirement."
     }
   ],
-  "note": "The app contacts no other address. It does not load pictures that a spec links to. A link in a spec opens in your browser when you click it. Tests you run are your own code: only isolated Python runs are blocked from the network.",
+  "note": "The app contacts no other address. It may go through a proxy that is set in your system. It does not load pictures that a spec links to. A link in a spec opens outside the app when you click it. Tests you run, including those Claude wrote, can use the network. Only isolated Python runs are blocked from it.",
   "audit": {
+    "requests": {
+      "src-tauri/src/services/llm_generator.rs": ["\"https://api.anthropic.com/v1/messages\""]
+    },
     "networkCalls": {
       "src-tauri/src/errors.rs": 1,
-      "src-tauri/src/services/llm_generator.rs": 2
+      "src-tauri/src/services/llm_generator.rs": 4
     },
     "programs": {
-      "src-tauri/src/services/repository_tests.rs": 1,
       "src-tauri/src/services/test_runner.rs": 4
     },
     "links": {
@@ -22,12 +24,27 @@
       "src/components/spec/SpecViewer.tsx": 1
     },
     "senders": {
-      "generate_test_with_llm": [
-        "src-tauri/src/commands/test_gen.rs",
-        "src-tauri/src/services/llm_generator.rs"
-      ]
+      "generate_test_with_llm": {
+        "src-tauri/src/services/llm_generator.rs": 1,
+        "src-tauri/src/commands/test_gen.rs": 1
+      },
+      "generate_tests": {
+        "src-tauri/src/commands/test_gen.rs": 1,
+        "src-tauri/src/lib.rs": 1,
+        "src/lib/api.ts": 2
+      },
+      "api.generateTests": {
+        "src/hooks/useTestGeneration.ts": 1
+      },
+      "useGenerateTests": {
+        "src/hooks/useTestGeneration.ts": 1,
+        "src/components/test/TestGenerationPanel.tsx": 2
+      },
+      "generateTests.mutate": {
+        "src/components/test/TestGenerationPanel.tsx": 1
+      }
     },
-    "networkPackages": ["reqwest", "git2", "tokio", "tauri-plugin-opener", "tauri-plugin-shell"],
+    "networkPackages": ["reqwest", "git2", "tokio", "tauri-plugin-opener"],
     "offlinePackages": [
       "@tanstack/react-query",
       "@tauri-apps/api",

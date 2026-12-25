@@ -1,7 +1,7 @@
 import outbound from "../../lib/outbound.json";
 
 // The text comes from outbound.json. scripts/privacy/outbound-scan.test.mjs
-// fails when the code can reach an address that file does not mention.
+// fails when the code sends to, or from, a place that file does not list.
 export function PrivacyBox() {
   return (
     <section

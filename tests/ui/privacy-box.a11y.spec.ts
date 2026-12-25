@@ -14,6 +14,8 @@ test("@a11y Settings says what is sent, to whom and when", async ({ page }) => {
     await expect(box).toContainText(destination.when);
   }
 
+  await expect(box).toContainText(outbound.note);
+
   const results = await new AxeBuilder({ page }).include("section").analyze();
   expect(results.violations).toEqual([]);
 });

@@ -33,15 +33,17 @@
         "src-tauri/src/lib.rs": 1,
         "src/lib/api.ts": 2
       },
-      "api.generateTests": {
-        "src/hooks/useTestGeneration.ts": 1
-      },
       "useGenerateTests": {
         "src/hooks/useTestGeneration.ts": 1,
         "src/components/test/TestGenerationPanel.tsx": 2
       },
-      "generateTests.mutate": {
-        "src/components/test/TestGenerationPanel.tsx": 1
+      "generateTests": {
+        "src/lib/api.ts": 1,
+        "src/hooks/useTestGeneration.ts": 1,
+        "src/components/test/TestGenerationPanel.tsx": 8
+      },
+      "handleGenerate": {
+        "src/components/test/TestGenerationPanel.tsx": 2
       }
     },
     "networkPackages": ["reqwest", "git2", "tokio", "tauri-plugin-opener"],
@@ -74,6 +76,13 @@
       "uuid",
       "wait-timeout"
     ],
-    "notContacted": ["https://schema.tauri.app/config/2"]
+    "notContacted": ["https://schema.tauri.app/config/2"],
+    "limits": {
+      "src-tauri/src/lib.rs": [".plugin(navigation::guard())"],
+      "src-tauri/src/navigation.rs": [".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"],
+      "src/components/spec/SpecViewer.tsx": [
+        "img: ({ alt }) => ( <span className=\"text-xs text-text-muted italic\">[Picture not loaded"
+      ]
+    }
   }
 }

@@ -1,0 +1,155 @@
+// Reads the source that ends up in the app: without comments, without tests.
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import ts from "typescript";
+
+const SHIPPED = ["src", "src-tauri/src", "src-tauri/capabilities", "public"];
+const SHIPPED_FILES = ["index.html", "src-tauri/build.rs", "src-tauri/Info.plist"];
+export const TAURI_CONFIG = /^(tauri(\.\w+)?\.conf\.json5?|Tauri(\.\w+)?\.toml)$/;
+const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json5?|html|css|svg|plist|toml)$/;
+const TEST_FILE = /^src\/(.*\.(test|spec)\.[cm]?[jt]sx?|(.*\/)?__mocks__\/.*|test-setup\.ts)$/;
+
+function walk(root, path, out = []) {
+  let stat;
+  try {
+    stat = statSync(join(root, path));
+  } catch {
+    return out;
+  }
+  if (stat.isDirectory()) {
+    for (const name of readdirSync(join(root, path))) walk(root, `${path}/${name}`, out);
+  } else if (TEXT_FILE.test(path) && !TEST_FILE.test(path)) out.push(path);
+  return out;
+}
+
+/** TypeScript's own reader decides, so an expression such as /\/\// is not taken for a comment. */
+function scriptWithoutComments(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const comments = new Map();
+  const visit = (node) => {
+    const parts = node.getChildren(source);
+    if (parts.length > 0) return parts.forEach(visit);
+    if (node.kind === ts.SyntaxKind.JsxText) return;
+    const from = node.getFullStart();
+    for (const found of [
+      ts.getLeadingCommentRanges(text, from),
+      ts.getTrailingCommentRanges(text, from),
+    ]) {
+      for (const { pos, end } of found ?? []) comments.set(pos, end);
+    }
+  };
+  visit(source);
+  let code = "";
+  let at = 0;
+  for (const [pos, end] of [...comments].sort((a, b) => a[0] - b[0])) {
+    code += `${text.slice(at, pos)} `;
+    at = end;
+  }
+  return code + text.slice(at);
+}
+
+const RUST_PART =
+  /b?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\u\{[^}]*\}|\\x..|\\.|[^'\\])'|\/\/[^\n]*|\/\*|\w+|[\s\S]/gy;
+
+/** The code, and the same with its texts blanked out so that brackets can be counted. */
+function readRust(text) {
+  let code = "";
+  let shape = "";
+  RUST_PART.lastIndex = 0;
+  for (let part = RUST_PART.exec(text); part; part = RUST_PART.exec(text)) {
+    if (part[0].startsWith("//")) continue;
+    if (part[0] === "/*") {
+      // Rust comments can stand inside each other.
+      const edge = /\/\*|\*\//g;
+      edge.lastIndex = RUST_PART.lastIndex;
+      for (let depth = 1, next; depth > 0 && (next = edge.exec(text)); ) {
+        depth += next[0] === "/*" ? 1 : -1;
+        RUST_PART.lastIndex = edge.lastIndex;
+      }
+      code += " ";
+      shape += " ";
+      continue;
+    }
+    code += part[0];
+    shape += /^(b?r#*"|"|'.)/.test(part[0]) ? "_".repeat(part[0].length) : part[0];
+  }
+  return { code, shape };
+}
+
+/** Leaves out what stands in brackets behind #[cfg(test)]: a module, a function, an import. */
+function rustWithoutTests(text) {
+  let { code, shape } = readRust(text);
+  const marked = /#\[cfg\(test\)\][^{;]*\{/g;
+  for (let found = marked.exec(shape); found; found = marked.exec(shape)) {
+    let end = marked.lastIndex;
+    for (let depth = 1; depth > 0 && end < shape.length; end++) {
+      depth += shape[end] === "{" ? 1 : shape[end] === "}" ? -1 : 0;
+    }
+    code = code.slice(0, found.index) + code.slice(end);
+    shape = shape.slice(0, found.index) + shape.slice(end);
+    marked.lastIndex = found.index;
+  }
+  return code;
+}
+
+export function shippedCode(file, text) {
+  if (file.endsWith(".rs")) return rustWithoutTests(text);
+  if (/\.[cm]?[jt]sx?$/.test(file)) return scriptWithoutComments(file, text);
+  if (file.endsWith(".css")) return text.replace(/\/\*[\s\S]*?\*\//g, " ");
+  if (/\.(html|svg|plist)$/.test(file))
+    return text.replace(/<!--[\s\S]*?-->|<!DOCTYPE[^>]*>/gi, " ");
+  return text;
+}
+
+/** The shipped source without comments and tests, by path. */
+export function readShipped(root) {
+  const config = readdirSync(join(root, "src-tauri")).filter((name) => TAURI_CONFIG.test(name));
+  const paths = [...SHIPPED, ...SHIPPED_FILES, ...config.map((name) => `src-tauri/${name}`)];
+  const files = {};
+  for (const path of paths.flatMap((p) => walk(root, p))) {
+    files[path] = shippedCode(path, readFileSync(join(root, path), "utf8"));
+  }
+  // The compiler leaves out a module when every line that declares it is marked as a test.
+  for (const [file, text] of Object.entries(files)) {
+    if (!file.endsWith(".rs")) continue;
+    const folder = file.replace(/(\/(lib|main|mod))?\.rs$/, "");
+    const declared = [
+      ...text.matchAll(/((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g),
+    ].map(([, marks, name]) => [marks.includes("#[cfg(test)]"), name]);
+    for (const [, name] of declared) {
+      if (declared.some(([isTest, other]) => other === name && !isTest)) continue;
+      for (const path of Object.keys(files)) {
+        if (path === `${folder}/${name}.rs` || path.startsWith(`${folder}/${name}/`)) {
+          delete files[path];
+        }
+      }
+    }
+  }
+  return files;
+}
+
+/** Direct dependencies that ship: declared ones, and any other the page imports. */
+export function dependencyNames(packageJson, cargoToml, files = {}) {
+  const names = Object.keys(JSON.parse(packageJson).dependencies ?? {});
+  for (const [file, text] of Object.entries(files)) {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+    for (const [, name] of text.matchAll(
+      /(?:^\s*(?:import|export)\b[^"'`;()=]*\bfrom\s*|^\s*import\s*|^\s*\}\s*from\s*|\b(?:import|require)\s*\(\s*)["'`]((?:@[\w.-]+\/)?[\w][\w.-]*)(?:\/[^"'`]*)?["'`]/gm,
+    )) {
+      names.push(name);
+    }
+  }
+  let inDependencies = false;
+  for (const line of cargoToml.split("\n")) {
+    const table = line.match(/^\s*\[(.+)\]\s*$/)?.[1];
+    if (table) {
+      inDependencies = /(^|\.)dependencies$/.test(table);
+      const single = table.match(/(?:^|\.)dependencies\.([\w-]+)$/)?.[1];
+      if (single) names.push(single);
+    } else if (inDependencies) {
+      const name = line.match(/^\s*([\w-]+)\s*(=|\.)/)?.[1];
+      if (name) names.push(name);
+    }
+  }
+  return [...new Set(names)];
+}

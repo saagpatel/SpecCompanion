@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { dependencyNames, readShipped, shippedCode } from "./shipped.mjs";
+
+const squeeze = (text) => text.replace(/\s/g, "");
+
+test("comments and tests do not count", () => {
+  for (const [file, text, left] of [
+    ["x.ts", "a // see https://docs.example.com and fetch(x)\nb", "ab"],
+    ["x.tsx", "<p>{/* fetch(u) */}{a}</p>; /* new WebSocket(u)\n */ b", "<p>{}{a}</p>;b"],
+    ["x.rs", 'a /// See https://docs.rs/git2\nb /* c /* d */ don"t e */ f', "abf"],
+    ["x.css", "a{} /* https://docs.example.com */ b{}", "a{}b{}"],
+    ["x.html", "<!-- https://docs.example.com --><p>", "<p>"],
+    ["x.plist", '<!DOCTYPE plist PUBLIC "x" "http://www.apple.com/x.dtd"><plist>', "<plist>"],
+    ["x.rs", "#[cfg(test)] mod tests {}\nfn a() { b() }", "fna(){b()}"],
+    ["x.rs", 'mod a { #[cfg(test)] mod t { fn x() { "}" } }\n fn c() {} }', "moda{fnc(){}}"],
+    ["x.rs", "#[cfg(test)]\n#[allow(x)]\npub(crate) fn a() { send() }\nfn b() {}", "fnb(){}"],
+    ["x.rs", "#[cfg(test)]\nuse a::B;\nfn c() {}", "#[cfg(test)]usea::B;fnc(){}"],
+  ]) {
+    assert.equal(squeeze(shippedCode(file, text)), left, text);
+  }
+});
+
+test("nothing hides behind what only looks like a comment", () => {
+  for (const [file, code] of [
+    ["x.ts", 'const a = "//"; fetch(u)'],
+    ["x.ts", "const a = `/*`; fetch(u)"],
+    ["x.ts", 'const h = u.replace(/^https?:\\/\\//, ""); await fetch(h);'],
+    ["x.ts", 'const b = u.replace(/\\/*$/, ""); await fetch(b); const c = "*/";'],
+    ["x.ts", 'const c = s.replace(/`/g, ""); const d = `https://x.example.com`;'],
+    ["x.ts", "const e = `${`//`}`; fetch(v)"],
+    ["x.tsx", "const p = <p>See https://x.example.com {fetch(u)}</p>;"],
+    ["x.tsx", "const p = <p>// {fetch(u)}</p>;"],
+    ["x.rs", 'let a = \'"\'; send("https://x.example.com")'],
+    ["x.rs", 'let a = r#"/* " "#; b()'],
+    ["x.rs", 'let a = br"\\"; b("//")'],
+    ["x.rs", "fn f<'a>(x: &'a str) { g(\"//\") }"],
+    ["x.json", '{"a": "https://x.example.com"}'],
+  ]) {
+    assert.equal(shippedCode(file, code), code);
+  }
+});
+
+test("only files that do not ship are left out", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "outbound-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const files = {
+    "index.html": "a",
+    "public/smoke.test.js": "ships",
+    "public/__mocks__/a.js": "ships",
+    "src/App.tsx": 'import "./lib/__mocks__";',
+    "src/App.test.tsx": "x",
+    "src/__mocks__/tauri.ts": "x",
+    "src-tauri/build.rs": "ships",
+    "src-tauri/Info.plist": "ships",
+    "src-tauri/capabilities/default.json": "{}",
+    "src-tauri/tauri.conf.json": "{}",
+    "src-tauri/tauri.macos.conf.json": "{}",
+    "src-tauri/tauri.linux.conf.json5": "{}",
+    "public/a.svg": "ships",
+    "src/a.css": "ships",
+    "src-tauri/src/lib.rs":
+      "// #[cfg(test)] mod utils;\nmod utils;\n#[cfg(test)]\nmod only_test;\n#[cfg(test)]\nmod net;\n#[cfg(not(test))]\nmod net;\n#[cfg(test)]\nmod tests {\n    fetch(u);\n}\nfn last() {}\n",
+    "src-tauri/src/utils.rs": "ships",
+    "src-tauri/src/net.rs": "ships",
+    "src-tauri/src/only_test.rs": "x",
+    "src-tauri/src/only_test/deep.rs": "x",
+  };
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(folder, name)), { recursive: true });
+    writeFileSync(join(folder, name), text);
+  }
+  const shipped = readShipped(folder);
+  const left = Object.keys(files).filter((name) => !(name in shipped));
+  assert.deepEqual(left, [
+    "src/App.test.tsx",
+    "src/__mocks__/tauri.ts",
+    "src-tauri/src/only_test.rs",
+    "src-tauri/src/only_test/deep.rs",
+  ]);
+  assert.doesNotMatch(shipped["src-tauri/src/lib.rs"], /fetch/);
+  assert.match(shipped["src-tauri/src/lib.rs"], /fn last/);
+});
+
+test("every package counts, declared or only imported", () => {
+  const files = {
+    "src/x.ts":
+      'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";',
+  };
+  const cargo =
+    '[dependencies]\nserde = "1"\n[dependencies.big-one]\nversion = "1"\n[build-dependencies]\ntool = "1"\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n';
+  assert.deepEqual(dependencyNames('{"dependencies":{"react":"1"}}', cargo, files), [
+    "react",
+    "hidden",
+    "side",
+    "@hidden/two",
+    "serde",
+    "big-one",
+    "libc",
+  ]);
+});

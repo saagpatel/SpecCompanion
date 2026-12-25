@@ -1,18 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import {
-  WAYS_OUT,
-  dependencyNames,
-  findUndeclared,
-  readShipped,
-  withoutComments,
-} from "./outbound-scan.mjs";
+import { WAYS_OUT, findUndeclared } from "./outbound-scan.mjs";
+import { dependencyNames, readShipped } from "./shipped.mjs";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
+const root = join(import.meta.dirname, "../..");
 const read = (path) => readFileSync(join(root, path), "utf8");
 const CONFIG = "src-tauri/tauri.conf.json";
 const SENDER = "src-tauri/src/services/llm_generator.rs";
@@ -40,30 +33,57 @@ const SAMPLES = {
   networkCalls: [
     ["use reqwest::Client;", "Http(#[from] reqwest::Error)"],
     ["request.send().await", "x\n  .send( )"],
-    ["ureq::get(u)", "hyper::client()", "tokio_tungstenite::connect_async(u)"],
-    ["TcpStream::connect(a)", "UdpSocket::bind(a)", "a.to_socket_addrs() as ToSocketAddrs"],
+    [
+      "ureq::get(u)",
+      "hyper::client()",
+      "isahc::get(u)",
+      "surf::get(u)",
+      "tungstenite::connect(u)",
+      "tokio_tungstenite::connect_async(u)",
+    ],
+    [
+      "TcpStream::connect(a)",
+      "TcpListener::bind(a)",
+      "UdpSocket::bind(a)",
+      "use std::net::ToSocketAddrs;",
+    ],
     [
       'repo.find_remote("origin")',
-      "let mut o = FetchOptions::new();",
+      "repo.remote_anonymous(u)",
+      "RemoteCallbacks::new()",
+      "FetchOptions::new()",
       "PushOptions::new()",
       "RepoBuilder::new()",
     ],
-    ["Repository::clone(u, p)", "Repository::clone_recurse(u, p)", "for m in repo.submodules() {"],
-    ["await fetch(u)", "window.fetch (u)", "fetch?.(u)"],
+    [
+      "Repository::clone(u, p)",
+      "Repository::clone_recurse(u, p)",
+      "for m in repo.submodules() {",
+      "b.clone_recurse(u)",
+    ],
+    ["await fetch(u)", "window.fetch(u)", "globalThis.fetch(u)", "self.fetch(u)", "fetch?.(u)"],
     [
       "new WebSocket(u)",
       "new XMLHttpRequest()",
       "navigator.sendBeacon(u)",
       "new RTCPeerConnection()",
+      "new EventSource(u)",
+      "new WebTransport(u)",
+      "importScripts(u)",
     ],
     ["axios.post(u)"],
-    ['from "@tauri-apps/plugin-http"', 'from "@tauri-apps/plugin-upload"'],
+    [
+      'from "@tauri-apps/plugin-http"',
+      'from "@tauri-apps/plugin-websocket"',
+      'from "@tauri-apps/plugin-upload"',
+    ],
   ],
   programs: [
     ['Command::new("git")', "std::process::Command::new(p)"],
     ['sidecar("x")'],
     [
       "use tauri_plugin_shell::init;",
+      "use x::ShellExt;",
       'app.shell().command("git")',
       'invoke("plugin:shell|open", { path })',
       'from "@tauri-apps/plugin-shell"',
@@ -71,15 +91,30 @@ const SAMPLES = {
   ],
   links: [
     ["window.open(u)"],
-    ["location.assign(u)", "window.location.href = u", "window.location = u"],
-    ["<a href={u}>"],
+    [
+      "location.assign(u)",
+      "location.replace(u)",
+      "window.location.href = u",
+      "window.location = u",
+    ],
+    ["<a href={u}>", "<a href={`https:${u}`}>"],
     [
       "openUrl(u)",
+      "openPath(u)",
+      "use x::OpenerExt;",
       "app.opener().reveal(p)",
       "app.open_path(u, None)",
-      'invoke("plugin:opener|open_url", { url })',
+      "open_url(u)",
+      'invoke("plugin:opener|x", { url })',
+      'from "@tauri-apps/plugin-opener"',
     ],
     ['<meta http-equiv="refresh">', "<webview src=x>"],
+    [
+      'WebviewWindowBuilder::new(app, "x", y)',
+      "new WebviewWindow(u)",
+      "WebviewUrl::External(u)",
+      "window.navigate(u)",
+    ],
   ],
 };
 
@@ -112,6 +147,8 @@ test("a new address is noticed however it is written", () => {
     '"stats.example.de/v1"',
     '"203.0.113.9:443"',
     'format!("https://{}", host)',
+    '"ftp://stats.example.com"',
+    '"https://api.anthropic.com@stats.example.com/"',
     '"http://" + host',
   ]) {
     assert.match(adding("src/App.tsx", address), /App\.tsx names /, address);
@@ -148,7 +185,7 @@ test("a client that follows redirects is noticed", () => {
   });
   assert.match(without, /follows redirects/);
   assert.match(
-    adding("src-tauri/src/utils.rs", "Client::new()"),
+    adding("src-tauri/src/utils.rs", "Client::new(); r.send()"),
     /utils\.rs has a client that follows/,
   );
 });
@@ -159,7 +196,12 @@ test("a new place that leads to a request is noticed", () => {
     ["src-tauri/src/commands/spec.rs", "super::test_gen::generate_tests(db, request).await"],
     ["src/components/spec/SpecUploader.tsx", 'api.generateTests({ mode: "llm" })'],
     ["src/pages/SpecView.tsx", "const make = useGenerateTests();"],
-    ["src/components/test/TestGenerationPanel.tsx", "generateTests.mutate(all)"],
+    ["src/components/spec/SpecUploader.tsx", 'void generateTests({ mode: "llm" })'],
+    ["src/components/test/TestGenerationPanel.tsx", "generateTests.mutateAsync(all)"],
+    [
+      "src/components/test/TestGenerationPanel.tsx",
+      "useEffect(() => { handleGenerate(); }, [selected]);",
+    ],
   ]) {
     assert.match(adding(file, text), new RegExp(`${file}.*leads to a request`), text);
   }
@@ -193,7 +235,23 @@ test("the policy cannot be loosened, taken out or laid over", () => {
     /tauri\.macos\.conf\.json sets no policy/,
   );
   assert.equal(laidOver("tauri.macos.conf.json", '{"app":{"windows":[]}}'), "");
+  for (const nothing of ['{"app":{"security":null}}', '{"app":null}']) {
+    assert.match(
+      laidOver("tauri.linux.conf.json", nothing),
+      /tauri\.linux\.conf\.json sets no policy/,
+    );
+  }
   assert.match(laidOver("Tauri.linux.toml", "x"), /cannot read/);
+  assert.match(laidOver("tauri.macos.conf.json5", "x"), /cannot read/);
+  const asObject = (images) =>
+    withPolicy(() => ({
+      "default-src": "'self'",
+      "form-action": ["'none'"],
+      "base-uri": "'none'",
+      "img-src": images,
+    }));
+  assert.equal(asObject(["'self'", "data:"]), "");
+  assert.match(asObject(["'self'", "https:"]), /lets img-src use https:/);
 });
 
 test("the record may not list what is gone", () => {
@@ -206,48 +264,33 @@ test("the record may not list what is gone", () => {
   );
   const quiet = problems(({ files }) => (files["src/hooks/useTestGeneration.ts"] = ""));
   assert.match(quiet, /mentions useGenerateTests, .* 0 time/);
+  const fewer = problems(
+    ({ files }) =>
+      (files["src/components/spec/SpecViewer.tsx"] = files[
+        "src/components/spec/SpecViewer.tsx"
+      ].replaceAll("href={", "title={")),
+  );
+  assert.match(fewer, /SpecViewer\.tsx: 0 in "links", the record says 1/);
 });
 
-test("a package counts until someone sorts it, declared or only imported", () => {
+test("a package counts until someone sorts it", () => {
   assert.match(
     problems(({ dependencies }) => dependencies.push("new-one")),
     /package new-one is in neither/,
   );
-  const files = {
-    "src/x.ts":
-      'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";',
-  };
-  const cargo =
-    '[dependencies]\nserde = "1"\n[dependencies.big-one]\nversion = "1"\n[build-dependencies]\ntool = "1"\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n';
-  assert.deepEqual(dependencyNames('{"dependencies":{"react":"1"}}', cargo, files), [
-    "react",
-    "hidden",
-    "side",
-    "@hidden/two",
-    "serde",
-    "big-one",
-    "libc",
-  ]);
 });
 
-test("comments do not count, and nothing hides behind what only looks like one", () => {
-  for (const comment of [
-    "// see https://docs.example.com and fetch(x)",
-    "/* new WebSocket(u)\n */",
-    "/// See https://docs.rs/git2",
+test("the app's own limits have to stay", () => {
+  for (const [file, before, after] of [
+    ["src-tauri/src/lib.rs", ".plugin(navigation::guard())", ""],
+    ["src-tauri/src/navigation.rs", "|_, url| is_own_page(url, tauri::is_dev())", "|_, _| true"],
+    ["src/components/spec/SpecViewer.tsx", "img: ({ alt })", "b: ({ alt })"],
   ]) {
-    const file = comment.startsWith("///") ? "x.rs" : "x.ts";
-    assert.equal(withoutComments(file, `a${comment}\nb`).replace(/\s/g, ""), "ab", comment);
-  }
-  for (const [file, code] of [
-    ["x.ts", 'const a = "//"; fetch(u)'],
-    ["x.ts", "const a = `/*`; fetch(u) // */"],
-    ["x.rs", 'let a = \'"\'; send("https://x.example.com")'],
-    ["x.rs", 'let a = r#"/* " "#; b()'],
-    ["x.rs", "fn f<'a>(x: &'a str) { g(\"//\") }"],
-    ["x.json", '{"a": "https://x.example.com"}'],
-  ]) {
-    assert.equal(withoutComments(file, code).trim(), code.split(" // ")[0], code);
+    const without = problems(({ files }) => {
+      assert.ok(files[file].includes(before), before);
+      files[file] = files[file].replace(before, after);
+    });
+    assert.match(without, new RegExp(`${file} no longer has the limit`));
   }
 });
 
@@ -255,49 +298,17 @@ test("ordinary code raises no alarm", () => {
   for (const [file, code] of [
     ["src/App.tsx", "const location = useLocation();"],
     ["src-tauri/src/utils.rs", 'let location = 3; run("install.sh"); let x = "log.info";'],
-    ["src-tauri/src/utils.rs", "pub fn fetch(id: i64) {} \n db.fetch(1);"],
-    ["src/App.tsx", "query.refetch();"],
+    [
+      "src-tauri/src/utils.rs",
+      "pub fn fetch(id: i64) {} \n db.fetch(1); queue.post(message); Client::new()",
+    ],
+    ["src/App.tsx", 'query.refetch(); "Could not fetch (offline)"; <a href={`#${id}`}>'],
   ]) {
     assert.equal(adding(file, code), "", code);
   }
 });
 
-test("only files that do not ship are left out", (t) => {
-  const folder = mkdtempSync(join(tmpdir(), "outbound-"));
-  t.after(() => rmSync(folder, { recursive: true }));
-  const files = {
-    "index.html": "a",
-    "public/smoke.test.js": "ships",
-    "public/__mocks__/a.js": "ships",
-    "src/App.tsx": 'import "./lib/__mocks__";',
-    "src/App.test.tsx": "x",
-    "src/__mocks__/tauri.ts": "x",
-    "src-tauri/build.rs": "ships",
-    "src-tauri/Info.plist": "ships",
-    "src-tauri/capabilities/default.json": "{}",
-    "src-tauri/tauri.conf.json": "{}",
-    "src-tauri/tauri.macos.conf.json": "{}",
-    "src-tauri/src/lib.rs":
-      "// #[cfg(test)] mod utils;\nmod utils;\n#[cfg(test)]\nmod only_test;\n#[cfg(test)]\nmod net;\n#[cfg(not(test))]\nmod net;\n#[cfg(test)]\nmod tests {\n    fetch(u);\n}\nfn last() {}\n",
-    "src-tauri/src/utils.rs": "ships",
-    "src-tauri/src/net.rs": "ships",
-    "src-tauri/src/only_test.rs": "x",
-    "src-tauri/src/only_test/deep.rs": "x",
-  };
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(folder, name)), { recursive: true });
-    writeFileSync(join(folder, name), text);
-  }
-  const shipped = readShipped(folder);
-  const left = Object.keys(files).filter((name) => !(name in shipped));
-  assert.deepEqual(left, [
-    "src/App.test.tsx",
-    "src/__mocks__/tauri.ts",
-    "src-tauri/src/only_test.rs",
-    "src-tauri/src/only_test/deep.rs",
-  ]);
-  assert.doesNotMatch(shipped["src-tauri/src/lib.rs"], /fetch/);
-  assert.match(shipped["src-tauri/src/lib.rs"], /fn last/);
+test("a shipped file that loads a test file is noticed", () => {
   for (const load of [
     'import "./lib/__mocks__";',
     'import x from "./a.test";',

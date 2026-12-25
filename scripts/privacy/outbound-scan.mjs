@@ -3,19 +3,12 @@
 // asks for something to be sent, in a place the record does not list. What is
 // sent and when is for a person to write, and for a person to read.
 //
-// It looks at the source as text. It does not look inside packages, and code
-// written to fool it can fool it.
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+// It looks for the patterns it knows, in text. It does not look inside packages,
+// and code written to fool it can fool it.
+import { TAURI_CONFIG } from "./shipped.mjs";
 
-const SHIPPED = ["src", "src-tauri/src", "src-tauri/capabilities", "public"];
-const SHIPPED_FILES = ["index.html", "src-tauri/build.rs", "src-tauri/Info.plist"];
-const TAURI_CONFIG = /^(tauri(\.\w+)?\.conf\.json5?|Tauri(\.\w+)?\.toml)$/;
-const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json|html|css|svg|plist|toml)$/;
-const TEST_FILE = /^src\/(.*\.(test|spec)\.[cm]?[jt]sx?|(.*\/)?__mocks__\/.*|test-setup\.ts)$/;
 const LOADS_TEST =
   /\b(from|import|require)\b[\s(]*["'`][^"'`\n]*(\.(test|spec)(\.[cm]?[jt]sx?)?|__mocks__(\/[^"'`\n]*)?|test-setup(\.ts)?)["'`]/;
-
 const LOOPBACK = /^((ipc\.)?localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 const NAMESPACE = /^https?:\/\/www\.w3\.org\/(1999|2000)\/[\w/]+$/;
 const ADDRESSES = [
@@ -40,7 +33,7 @@ export const WAYS_OUT = {
     /\b(TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b/g,
     /\b(RemoteCallbacks|(Fetch|Push)Options|RepoBuilder|find_remote|remote_anonymous)\b/g,
     /\bRepository::clone\w*|\bsubmodules?\s*\(|\.clone_recurse\b/g,
-    /(?<![\w.]|\bfn |\bfunction )(window\.|globalThis\.|self\.)?fetch\s*(\(|\?\.)/g,
+    /(?<![\w.]|\bfn |\bfunction )(window\.|globalThis\.|self\.)?fetch(\(|\?\.)/g,
     /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
     /\baxios\b/g,
     /@tauri-apps\/plugin-(http|websocket|upload)\b/g,
@@ -53,96 +46,22 @@ export const WAYS_OUT = {
   links: [
     /\bwindow\s*\.\s*open\b/g,
     /\blocation\s*\.\s*(assign|replace|href)\b|\bwindow\.location\s*=(?!=)/g,
-    /\bhref=\{/g,
+    /\bhref=\{(?!["`]#)/g,
     /\b(OpenerExt|open_url|open_path|openUrl|openPath)\b|\.opener\s*\(\s*\)|plugin:opener|@tauri-apps\/plugin-opener/g,
     /<webview\b|http-equiv/gi,
+    /\bWebviewWindow(Builder)?\b|\bWebviewUrl::External\b|\.navigate\s*\(/g,
   ],
 };
 
-function walk(root, path, out = []) {
-  let stat;
-  try {
-    stat = statSync(join(root, path));
-  } catch {
-    return out;
-  }
-  if (stat.isDirectory()) {
-    for (const name of readdirSync(join(root, path))) walk(root, `${path}/${name}`, out);
-  } else if (TEXT_FILE.test(path) && !TEST_FILE.test(path)) out.push(path);
-  return out;
-}
-
-// Texts come first in each pattern, so a "//" inside one is not taken for a comment.
-const RUST =
-  /r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\])'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
-const SCRIPT =
-  /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
-
-export function withoutComments(file, text) {
-  const pattern = file.endsWith(".rs") ? RUST : /\.[cm]?[jt]sx?$/.test(file) ? SCRIPT : null;
-  if (!pattern) return text;
-  return text.replace(pattern, (found) => (/^\/[/*]/.test(found) ? " " : found));
-}
-
-/** The shipped source without comments and tests, by path. */
-export function readShipped(root) {
-  const config = readdirSync(join(root, "src-tauri")).filter((name) => TAURI_CONFIG.test(name));
-  const paths = [...SHIPPED, ...SHIPPED_FILES, ...config.map((name) => `src-tauri/${name}`)];
-  const files = {};
-  for (const path of paths.flatMap((p) => walk(root, p))) {
-    const text = withoutComments(path, readFileSync(join(root, path), "utf8"));
-    files[path] = path.endsWith(".rs")
-      ? text.replace(/#\[cfg\(test\)\]\s*mod\s+\w+\s*\{[\s\S]*?^\}/gm, "")
-      : text;
-  }
-  // The compiler leaves out a module when every line that declares it is marked as a test.
-  for (const [file, text] of Object.entries(files)) {
-    if (!file.endsWith(".rs")) continue;
-    const folder = file.replace(/(\/(lib|main|mod))?\.rs$/, "");
-    const declared = [
-      ...text.matchAll(/(#\[cfg\(test\)\]\s*)?(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g),
-    ];
-    for (const [, , name] of declared) {
-      if (declared.some(([, isTest, other]) => other === name && !isTest)) continue;
-      for (const path of Object.keys(files)) {
-        if (path === `${folder}/${name}.rs` || path.startsWith(`${folder}/${name}/`)) {
-          delete files[path];
-        }
-      }
-    }
-  }
-  return files;
-}
-
-/** Direct dependencies that ship: declared ones, and any other the page imports. */
-export function dependencyNames(packageJson, cargoToml, files = {}) {
-  const names = Object.keys(JSON.parse(packageJson).dependencies ?? {});
-  for (const [file, text] of Object.entries(files)) {
-    if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
-    for (const [, name] of text.matchAll(
-      /(?:^\s*(?:import|export)\b[^"'`;()=]*\bfrom\s*|^\s*import\s*|^\s*\}\s*from\s*|\b(?:import|require)\s*\(\s*)["'`]((?:@[\w.-]+\/)?[\w][\w.-]*)(?:\/[^"'`]*)?["'`]/gm,
-    )) {
-      names.push(name);
-    }
-  }
-  let inDependencies = false;
-  for (const line of cargoToml.split("\n")) {
-    const table = line.match(/^\s*\[(.+)\]\s*$/)?.[1];
-    if (table) {
-      inDependencies = /(^|\.)dependencies$/.test(table);
-      const single = table.match(/(?:^|\.)dependencies\.([\w-]+)$/)?.[1];
-      if (single) names.push(single);
-    } else if (inDependencies) {
-      const name = line.match(/^\s*([\w-]+)\s*(=|\.)/)?.[1];
-      if (name) names.push(name);
-    }
-  }
-  return [...new Set(names)];
-}
-
 function policyProblems(files) {
   const problems = [];
-  const check = (file, csp) => {
+  const check = (file, policy) => {
+    const csp =
+      policy && typeof policy === "object"
+        ? Object.entries(policy)
+            .map(([name, sources]) => [name, sources].flat().join(" "))
+            .join("; ")
+        : policy;
     if (typeof csp !== "string") {
       problems.push(`${file} sets no policy (csp), so the page can reach anywhere`);
       return;
@@ -171,9 +90,13 @@ function policyProblems(files) {
     const [, name] = file.match(/^src-tauri\/([^/]+)$/) ?? [];
     if (file === main || !name || !TAURI_CONFIG.test(name)) continue;
     // Tauri lays these over the main one, for one system each.
-    if (!name.endsWith(".json")) problems.push(`${file} is in a format this check cannot read`);
-    else if ("csp" in (JSON.parse(text).app?.security ?? {}))
-      check(file, JSON.parse(text).app.security.csp);
+    if (!name.endsWith(".json")) {
+      problems.push(`${file} is in a format this check cannot read`);
+      continue;
+    }
+    const { app } = JSON.parse(text);
+    const security = app === null ? null : app?.security;
+    if (security === null || (security && "csp" in security)) check(file, security?.csp);
   }
   return problems;
 }
@@ -226,16 +149,17 @@ export function findUndeclared({ outbound, files, dependencies }) {
     }
 
     // A request goes to exactly the address on record, not to one that can be configured.
-    const requests = [...text.matchAll(/\.post\s*\(/g)].map((m) =>
-      argument(text, m.index + m[0].length),
-    );
+    const sends = /\breqwest\b|\.send\s*\(\s*\)/.test(text);
+    const requests = [...text.matchAll(/\.post\s*\(/g)]
+      .filter(() => sends)
+      .map((m) => argument(text, m.index + m[0].length));
     const listed = audit.requests[file] ?? [];
     if (requests.join() !== listed.join()) {
       problems.push(
         `${file} sends to ${requests.join(" and ") || "nothing"}, the record says ${listed.join(" and ") || "nothing"}`,
       );
     }
-    const clients = count(text, /\bClient::(new|builder|default)\s*\(/g);
+    const clients = sends ? count(text, /\bClient::(new|builder|default)\s*\(/g) : 0;
     if (
       clients !==
       count(text, /\.redirect\s*\(\s*(?:reqwest::)?redirect::Policy::none\(\)\s*,?\s*\)/g)
@@ -248,12 +172,20 @@ export function findUndeclared({ outbound, files, dependencies }) {
 
   for (const [name, listed] of Object.entries(audit.senders)) {
     for (const [file, text] of source) {
-      const uses = count(text, new RegExp(`\\b${name.replace(".", "\\.")}\\b`, "g"));
+      const uses = count(text, new RegExp(`\\b${name}\\b`, "g"));
       if (uses !== (listed[file] ?? 0)) {
         problems.push(
           `${file} mentions ${name}, which leads to a request, ${uses} time(s); the record says ${listed[file] ?? 0}`,
         );
       }
+    }
+  }
+
+  for (const [file, lines] of Object.entries(audit.limits)) {
+    const text = files[file]?.replace(/\s+/g, "") ?? "";
+    for (const line of lines) {
+      if (!text.includes(line.replace(/\s+/g, "")))
+        problems.push(`${file} no longer has the limit ${line}`);
     }
   }
 

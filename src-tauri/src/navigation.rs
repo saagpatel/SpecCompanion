@@ -9,7 +9,7 @@ pub fn guard<R: Runtime>() -> TauriPlugin<R> {
 }
 
 fn is_own_page(url: &Url, dev: bool) -> bool {
-    match (url.scheme(), url.host_str()) {
+    match (url.scheme(),url.host_str()) {
         ("tauri", Some("localhost")) => true,
         // Windows and Android serve the app from here.
         ("http" | "https", Some("tauri.localhost")) => true,

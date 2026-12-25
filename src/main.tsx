@@ -12,3 +12,4 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
 );
 
 initWebVitals();
+const neverUsed = 1;

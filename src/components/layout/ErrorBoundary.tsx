@@ -1,6 +1,7 @@
 import { Component } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
+import { PageNotLoaded } from "../../lib/loadPage";
 
 interface Props {
   children: ReactNode;
@@ -27,6 +28,10 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   handleReset = () => {
+    if (this.state.error instanceof PageNotLoaded) {
+      window.location.reload();
+      return;
+    }
     if (this.props.queryClient) {
       this.props.queryClient.clear();
     }

@@ -3,25 +3,22 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppLayout } from "./components/layout/AppLayout";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { Dashboard } from "./pages/Dashboard";
-import { lazy, Suspense } from "react";
+import { loadPage } from "./lib/loadPage";
+import { Suspense } from "react";
 import type { ReactNode } from "react";
 
 // Pages other than the start page load on demand, so the start page does not
 // download and parse the chart and syntax-highlighting libraries.
-const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
-const ProjectView = lazy(() =>
-  import("./pages/ProjectView").then((m) => ({ default: m.ProjectView })),
+const Settings = loadPage(() => import("./pages/Settings").then((m) => m.Settings));
+const ProjectView = loadPage(() => import("./pages/ProjectView").then((m) => m.ProjectView));
+const SpecView = loadPage(() => import("./pages/SpecView").then((m) => m.SpecView));
+const TestGeneration = loadPage(() =>
+  import("./pages/TestGeneration").then((m) => m.TestGeneration),
 );
-const SpecView = lazy(() => import("./pages/SpecView").then((m) => ({ default: m.SpecView })));
-const TestGeneration = lazy(() =>
-  import("./pages/TestGeneration").then((m) => ({ default: m.TestGeneration })),
-);
-const TestExecution = lazy(() =>
-  import("./pages/TestExecution").then((m) => ({ default: m.TestExecution })),
-);
-const Reports = lazy(() => import("./pages/Reports").then((m) => ({ default: m.Reports })));
-const ResearchExchange = lazy(() =>
-  import("./pages/ResearchExchange").then((m) => ({ default: m.ResearchExchange })),
+const TestExecution = loadPage(() => import("./pages/TestExecution").then((m) => m.TestExecution));
+const Reports = loadPage(() => import("./pages/Reports").then((m) => m.Reports));
+const ResearchExchange = loadPage(() =>
+  import("./pages/ResearchExchange").then((m) => m.ResearchExchange),
 );
 
 function Lazy({ children }: { children: ReactNode }) {

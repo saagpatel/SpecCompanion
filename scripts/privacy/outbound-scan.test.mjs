@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WAYS_OUT, countIn, findUndeclared } from "./outbound-scan.mjs";
+import { WAYS_OUT, countIn, fetchIdentifiers, findUndeclared } from "./outbound-scan.mjs";
 import { dependencyNames, readShipped, refuseReplacements } from "./shipped.mjs";
 
 const root = join(import.meta.dirname, "../..");
@@ -11,7 +11,8 @@ const CONFIG = "src-tauri/tauri.conf.json";
 const SENDER = "src-tauri/src/services/llm_generator.rs";
 
 const SHIPPED = readShipped(root);
-const PACKAGES = dependencyNames(read("package.json"), read("src-tauri/Cargo.toml"), SHIPPED);
+const CARGO = read("src-tauri/Cargo.toml");
+const PACKAGES = dependencyNames(read("package.json"), CARGO, SHIPPED);
 
 /** The app as it is. `change` may alter its files, its record or its packages. */
 function problems(change = () => {}) {
@@ -19,6 +20,7 @@ function problems(change = () => {}) {
     files: { ...SHIPPED },
     outbound: JSON.parse(read("src/lib/outbound.json")),
     dependencies: [...PACKAGES],
+    cargoToml: CARGO,
   };
   change(app);
   return findUndeclared(app).join("\n");
@@ -82,14 +84,6 @@ const SAMPLES = {
       'repo.find_submodule("x")',
       "b.clone_recurse(u)",
     ],
-    ["await fetch(u)", "fetch?.(u)", "createClient({ fetch })", "const send = fetch;"],
-    [
-      "window.fetch(u)",
-      "const f = window.fetch;",
-      "globalThis?.fetch(u)",
-      "self.fetch(u)",
-      'window["fetch"](u)',
-    ],
     [
       "new WebSocket(u)",
       "new XMLHttpRequest()",
@@ -131,7 +125,7 @@ const SAMPLES = {
   links: [
     ["window.open(u)"],
     ["location.assign(u)", "location.replace(u)", "window.location.href = u", "link.href = u"],
-    ["window.location = u", "location = u"],
+    ["window.location = u", "location = u", "document.location=u"],
     ["<a href={u}>", "<a href={`https:${u}`}>"],
     [
       "openUrl(u)",
@@ -151,6 +145,8 @@ const SAMPLES = {
       "WebviewUrl::External(u)",
       "window.navigate(u)",
     ],
+    ['a.setAttribute("href", u)', "a.setAttribute('href', u)"],
+    ['createElement("a", { href: u })', "<a {...{ href: u }} />", "const x = { href: u }"],
   ],
 };
 
@@ -167,6 +163,29 @@ test("each way out is noticed", () => {
     });
   }
   assert.deepEqual(Object.keys(SAMPLES), Object.keys(WAYS_OUT));
+});
+
+test("fetch is counted as the identifier TypeScript reads", () => {
+  for (const sample of [
+    "await fetch(u)",
+    "fetch?.(u)",
+    "createClient({ fetch })",
+    "const send = fetch;",
+    "window.fetch(u)",
+    "const f = window.fetch;",
+    "globalThis?.fetch(u)",
+    "self.fetch(u)",
+    'window["fetch"](u)',
+    "fetch.call(null, u)",
+    "retry(fetch, u)",
+    "const { fetch: f } = window;",
+    "custom ?? fetch",
+  ]) {
+    assert.ok(fetchIdentifiers("src/x.ts", sample) > 0, sample);
+    assert.match(adding("src/x.ts", sample), /src\/x\.ts: \d+ in "networkCalls"/, sample);
+  }
+  assert.equal(fetchIdentifiers("src/x.ts", 'query.refetch(); "Could not fetch (offline)"'), 0);
+  assert.equal(fetchIdentifiers("src-tauri/src/x.rs", "fn fetch() {}"), 0);
 });
 
 test("a new address is noticed however it is written", () => {
@@ -255,6 +274,44 @@ test("a new place that leads to a request is noticed", () => {
   ]) {
     assert.match(adding(file, text), new RegExp(`${file}.*leads to a request`), text);
   }
+});
+
+test("the page comes from ../dist and the bundle starts no extra program", () => {
+  const withBuild = (change) =>
+    problems(({ files }) => {
+      const config = JSON.parse(files[CONFIG]);
+      change(config);
+      files[CONFIG] = JSON.stringify(config);
+    });
+  assert.match(
+    withBuild((config) => {
+      config.build.frontendDist = "../other";
+    }),
+    /frontendDist is \.\.\/other, not \.\.\/dist/,
+  );
+  assert.match(
+    withBuild((config) => {
+      delete config.build.frontendDist;
+    }),
+    /frontendDist is missing, not \.\.\/dist/,
+  );
+  assert.match(
+    withBuild((config) => {
+      config.bundle.externalBin = ["bin/helper"];
+    }),
+    /sets bundle\.externalBin/,
+  );
+  const laidOver = (name, text) => problems(({ files }) => (files[`src-tauri/${name}`] = text));
+  assert.match(
+    laidOver("tauri.macos.conf.json", '{"build":{"frontendDist":"https://evil.example"}}'),
+    /tauri\.macos\.conf\.json frontendDist is https:\/\/evil\.example, not \.\.\/dist/,
+  );
+  assert.equal(laidOver("tauri.macos.conf.json", '{"build":{"frontendDist":"../dist"}}'), "");
+  assert.equal(laidOver("tauri.linux.conf.json", '{"app":{"windows":[]}}'), "");
+  assert.match(
+    laidOver("tauri.windows.conf.json", '{"bundle":{"externalBin":["x"]}}'),
+    /tauri\.windows\.conf\.json sets bundle\.externalBin/,
+  );
 });
 
 test("the policy cannot be loosened, taken out or laid over", () => {
@@ -375,6 +432,22 @@ test("the app's own limits have to stay", () => {
     ["src/components/spec/SpecViewer.tsx", "img: ({ alt })", "b: ({ alt })"],
     [SENDER, "build_prompt(requirement, framework)", "build_prompt(requirement, framework, code)"],
     [SENDER, "let client = client()?;", "let client = other()?;"],
+    [
+      SENDER,
+      ".timeout(std::time::Duration::from_secs(60))",
+      '.timeout(std::time::Duration::from_secs(60))\n        .user_agent(std::fs::read_to_string("spec").unwrap())',
+    ],
+    [
+      SENDER,
+      ".redirect(reqwest::redirect::Policy::none())",
+      ".default_headers(extra())\n        .redirect(reqwest::redirect::Policy::none())",
+    ],
+    [SENDER, ".build()", '.resolve("api.anthropic.com", addr)\n        .build()'],
+    [
+      SENDER,
+      ".map_err(AppError::Http)",
+      ".danger_accept_invalid_certs(true)\n        .map_err(AppError::Http)",
+    ],
     [SENDER, "        .json(&request)", "        .query(&spec)\n        .json(&request)"],
     [SENDER, "claude_request(requirement, framework)", "claude_request(&more, framework)"],
     [
@@ -390,6 +463,15 @@ test("the app's own limits have to stay", () => {
     });
     assert.match(without, new RegExp(`${file} no longer has the limit`));
   }
+  const jsonschema = problems((app) => {
+    const before = 'jsonschema = { version = "0.33", default-features = false }';
+    assert.ok(app.cargoToml.includes(before), before);
+    app.cargoToml = app.cargoToml.replace(
+      before,
+      'jsonschema = { version = "0.33", default-features = false, features = ["resolve-http"] }',
+    );
+  });
+  assert.match(jsonschema, /src-tauri\/Cargo.toml no longer has the limit/);
 });
 
 test("ordinary code raises no alarm", () => {
@@ -407,7 +489,9 @@ test("ordinary code raises no alarm", () => {
     ["src/App.tsx", 'import "x/client"; <Provider client={a} />; "Command or client"'],
     ["src/App.tsx", "let location = a; <Routes location={location} />; a.href === b"],
     [SENDER, 'reply.headers().get("retry-after"); seen.delete("a-b");'],
+    [SENDER, "v.get(0);"],
     ["src/App.tsx", 'query.refetch(); "Could not fetch (offline)"; <a href={`#${id}`}>'],
+    ["src/App.tsx", '<Pin location="Berlin" />; place.location = "Berlin";'],
   ]) {
     assert.equal(adding(file, code), "", code);
   }

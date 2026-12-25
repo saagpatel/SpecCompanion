@@ -205,6 +205,12 @@ function importedBy(file, text) {
   return found;
 }
 
+/** The package behind a name, if the name is a package and not a path or an address. */
+function packageOf(from) {
+  if (!from || /^[./#]/.test(from) || /^\/\/|^[a-z][\w+.-]*:/i.test(from)) return;
+  return from.match(/^(?:@[\w.-]+\/)?[\w.-]+/)?.[0];
+}
+
 /** Stops at a file of the page that takes in something from a folder this check does not read. */
 function stayInside(root, files) {
   for (const [file, text] of Object.entries(files)) {
@@ -217,9 +223,21 @@ function stayInside(root, files) {
           ...text.matchAll(/\burl\(\s*["']?([^"')\s]+)/g),
           ...text.matchAll(/\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/g),
         ].map(([, name]) => name);
+    const imports = /\.[cm]?[jt]sx?$/i.test(file)
+      ? [...named]
+      : [...text.matchAll(/@(?:import|plugin|config|reference|use|forward)\s+["']([^"']+)/g)].map(
+          ([, name]) => name,
+        );
     // A script written into the page is taken in as well.
-    for (const [, script] of isPage ? text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script/gi) : [])
-      named.push(...importedBy("inline.js", script).filter((name) => /^[./]/.test(name)));
+    for (const [, script] of isPage ? text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script/gi) : []) {
+      const inline = importedBy("inline.js", script).filter((name) => /^[./#]/.test(name));
+      named.push(...inline);
+      imports.push(...inline);
+    }
+    for (const name of imports) {
+      if (name.startsWith("#"))
+        throw new Error(`${file} takes in ${name}, which this check does not read`);
+    }
     for (const name of named) {
       const path = name.replace(/[?#].*$/, "");
       // A package, or an address, which has a check of its own.
@@ -250,9 +268,21 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
       throw new Error(`package.json: the source of ${name} is not understood: ${version}`);
   }
   for (const [file, text] of Object.entries(files)) {
-    if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
-    for (const from of importedBy(file, text)) {
-      const name = from.match(/^(?:@[\w.-]+\/)?\w[\w.-]*/)?.[0];
+    if (!file.startsWith("src/") && file !== "index.html") continue;
+    const froms = [];
+    if (/\.[cm]?[jt]sx?$/.test(file)) froms.push(...importedBy(file, text));
+    else if (/\.s?css$/i.test(file)) {
+      froms.push(
+        ...[
+          ...text.matchAll(/@(?:import|plugin|config|reference|use|forward)\s+["']([^"']+)/g),
+        ].map(([, name]) => name),
+      );
+    } else if (file === "index.html" || /\.html?$/i.test(file)) {
+      for (const [, script] of text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script/gi))
+        froms.push(...importedBy("inline.js", script));
+    }
+    for (const from of froms) {
+      const name = packageOf(from);
       if (name) names.push(name);
     }
   }
@@ -284,6 +314,8 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
     if (renamed && place !== "elsewhere") names.push(renamed);
     const keys = line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
     if (/(^|[^\w-])(git|path|registry|registry-index)\s*=/.test(keys))
+      throw new Error(`Cargo.toml: code from another place is not understood: ${typed}`);
+    if (/(^|[^\w-])workspace\s*=\s*["']?[^"'\s]*[\\/.]/.test(line))
       throw new Error(`Cargo.toml: code from another place is not understood: ${typed}`);
     if (/(^|[^\w-])build\s*=/.test(keys) && !/^build\s*=\s*("build\.rs"|false)$/.test(line))
       throw new Error(`Cargo.toml: another build script is not understood: ${typed}`);

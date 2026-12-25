@@ -5,6 +5,7 @@
 //
 // It looks for the patterns it knows, in text, in the folders shipped.mjs reads.
 // It does not look inside packages, and code written to fool it can fool it.
+import ts from "typescript";
 import { TAURI_CONFIG } from "./shipped.mjs";
 
 const LOADS_TEST =
@@ -40,8 +41,6 @@ export const WAYS_OUT = {
     /\b(RemoteCallbacks|(Fetch|Push)Options|RepoBuilder|find_remote|remote_anonymous)\b/g,
     /\.remote\w*\s*\(|\bRemote::|\bcreate_detached\w*/g,
     /\bRepository::clone\w*|\b(find_)?submodules?\s*\(|\.clone_recurse\b/g,
-    /(?<![\w.]|\bfn |\bfunction )fetch(\(|\?\.)|\{\s*fetch\s*[,}]|=\s*fetch\s*[;,\n]/g,
-    /\b(window|globalThis|self)\s*(\??\.\s*fetch\b|(\?\.)?\[\s*["'`]fetch)/g,
     /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
     /\baxios\b/g,
     /@tauri-apps\/plugin-(http|websocket|upload)\b/g,
@@ -57,11 +56,16 @@ export const WAYS_OUT = {
   links: [
     /\bwindow\s*\.\s*open\b/g,
     /\blocation\s*\.\s*(assign|replace|href)\b|(?<!\blocation\s*)\.\s*href\s*=(?![=>])/g,
-    [/(?<!\b(const|let|var)\s+)\blocation\s*=(?![=>{])/g, PAGE],
+    [
+      /(?:\b(?:window|document|self|globalThis)\s*\.\s*location\s*|(?<!\b(?:const|let|var)\s+)(?<![.\w])location\s+)=(?![=>{])/g,
+      PAGE,
+    ],
     /\bhref=\{(?!["`]#)/g,
     /\b(OpenerExt|open_url|open_path|openUrl|openPath)\b|\.opener\s*\(\s*\)|plugin:opener|@tauri-apps\/plugin-opener/g,
     /<webview\b|http-equiv(?!="x-dns-prefetch-control" content="off")/gi,
     /\bWebviewWindowBuilder\b|\bnew Webview(Window)?\b|\bWebviewUrl::External\b|\.navigate\s*\(/g,
+    /\.setAttribute\s*\(\s*["'`]href["'`]/g,
+    /\bhref\s*:/g,
   ],
 };
 
@@ -134,6 +138,35 @@ export function countIn(file, text, pattern) {
   return only && !only.test(file) ? 0 : count(text, find);
 }
 
+const PAGE_SCRIPT = /\.([cm]?[jt]sx?)$/i;
+
+/** The identifier fetch, as TypeScript reads it, in a script or in a script written into a page. */
+export function fetchIdentifiers(file, text) {
+  const sources = [];
+  if (PAGE_SCRIPT.test(file)) sources.push([file, text]);
+  else if (/\.html?$/i.test(file)) {
+    for (const [, script] of text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script/gi))
+      sources.push(["inline.js", script]);
+  } else return 0;
+  let found = 0;
+  for (const [name, code] of sources) {
+    const source = ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true);
+    const visit = (node) => {
+      if (ts.isIdentifier(node) && node.text === "fetch") found++;
+      if (
+        ts.isStringLiteralLike(node) &&
+        node.text === "fetch" &&
+        ts.isElementAccessExpression(node.parent) &&
+        node.parent.argumentExpression === node
+      )
+        found++;
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return found;
+}
+
 /** What the page may ask of the app, compared word for word. */
 function permissionProblems(files, listed) {
   const problems = [];
@@ -163,10 +196,36 @@ function permissionProblems(files, listed) {
   return problems;
 }
 
+/** The page is the built files in ../dist, and the bundle starts no extra program. */
+function distProblems(files) {
+  const problems = [];
+  const check = (file, config, required) => {
+    const dist = config?.build?.frontendDist;
+    if ((required || dist !== undefined) && dist !== "../dist") {
+      problems.push(`${file} frontendDist is ${dist ?? "missing"}, not ../dist`);
+    }
+    if (config?.bundle && Object.hasOwn(config.bundle, "externalBin")) {
+      problems.push(`${file} sets bundle.externalBin`);
+    }
+  };
+  const main = "src-tauri/tauri.conf.json";
+  check(main, JSON.parse(files[main]), true);
+  for (const [file, text] of Object.entries(files)) {
+    const [, name] = file.match(/^src-tauri\/([^/]+)$/) ?? [];
+    if (file === main || !name || !TAURI_CONFIG.test(name) || !name.endsWith(".json")) continue;
+    check(file, JSON.parse(text), false);
+  }
+  return problems;
+}
+
 /** One plain sentence for each place that does not match the record. */
-export function findUndeclared({ outbound, files, dependencies }) {
+export function findUndeclared({ outbound, files, dependencies, cargoToml = "" }) {
   const { audit } = outbound;
-  const problems = [...policyProblems(files), ...permissionProblems(files, audit.permissions)];
+  const problems = [
+    ...policyProblems(files),
+    ...distProblems(files),
+    ...permissionProblems(files, audit.permissions),
+  ];
   const hosts = new Set(outbound.destinations.map((d) => d.host.toLowerCase()));
   const source = Object.entries(files).filter(([file]) => file !== "src/lib/outbound.json");
   const seen = new Set();
@@ -191,7 +250,8 @@ export function findUndeclared({ outbound, files, dependencies }) {
     }
 
     for (const [kind, patterns] of Object.entries(WAYS_OUT)) {
-      const found = patterns.reduce((n, pattern) => n + countIn(file, text, pattern), 0);
+      let found = patterns.reduce((n, pattern) => n + countIn(file, text, pattern), 0);
+      if (kind === "networkCalls") found += fetchIdentifiers(file, text);
       const listed = audit[kind][file] ?? 0;
       if (found !== listed)
         problems.push(`${file}: ${found} in "${kind}", the record says ${listed}`);
@@ -203,7 +263,7 @@ export function findUndeclared({ outbound, files, dependencies }) {
       .filter(() => sends)
       .map((m) => [m[1], argument(text, m.index + m[0].length)])
       // .get("name") reads something out of a list or a map.
-      .filter(([verb, to]) => !(/^(get|delete|head)$/.test(verb) && /^"[\w-]*"$/.test(to)))
+      .filter(([verb, to]) => !(/^(get|delete|head)$/.test(verb) && /^("[\w-]*"|\d+)$/.test(to)))
       .map(([, to]) => to);
     const listed = audit.requests[file] ?? [];
     if (requests.join() !== listed.join()) {
@@ -234,7 +294,8 @@ export function findUndeclared({ outbound, files, dependencies }) {
   }
 
   for (const [file, lines] of Object.entries(audit.limits)) {
-    const text = files[file]?.replace(/\s+/g, "") ?? "";
+    const raw = files[file] ?? (file === "src-tauri/Cargo.toml" ? cargoToml : "");
+    const text = raw.replace(/\s+/g, "");
     for (const line of lines) {
       if (!text.includes(line.replace(/\s+/g, "")))
         problems.push(`${file} no longer has the limit ${line}`);

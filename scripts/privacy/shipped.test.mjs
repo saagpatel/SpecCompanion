@@ -167,6 +167,9 @@ test("every package counts, declared or only imported", () => {
   const files = {
     "src/x.ts":
       'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";\nimport a from "./a"; import { b } from "same-line"; const c = require("old");\ns.replace(/`/g, ""); await import("behind-a-regex"); u.replace(/https?:\\/\\//, ""); import("behind-another");',
+    "src/a.css": '@import "evil-package/x.css"; @plugin "evil-plugin"; @config "evil-config";',
+    "src/b.scss": '@reference "evil-ref"; @forward "evil-forward"; @use "evil-use";',
+    "index.html": '<script type="module">import "evil-inline";</script>',
   };
   const cargo =
     '[dependencies]\nserde = "1"\n[dependencies.big-one]\nversion = "1"\n[build-dependencies]\ntool = "1"\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n';
@@ -185,6 +188,13 @@ test("every package counts, declared or only imported", () => {
     "old",
     "behind-a-regex",
     "behind-another",
+    "evil-package",
+    "evil-plugin",
+    "evil-config",
+    "evil-ref",
+    "evil-forward",
+    "evil-use",
+    "evil-inline",
     "serde",
     "big-one",
     "tool",
@@ -228,6 +238,8 @@ test("a dependency counts however Cargo.toml writes it", () => {
     '[dependencies]\nreqwest = { git = "https://x.example.com/r" }',
     '[dependencies.reqwest]\npath = "../r"',
     '[dependencies]\nreqwest = { version = "1", registry = "mine" }',
+    '[dependencies]\nreqwest = { version = "1", registry-index = "https://x.example.com/index" }',
+    '[package]\nworkspace = "../other"',
     '[build-dependencies]\ntauri-build = { git = "https://x.example.com/r" }',
     '[target.x.build-dependencies.cc]\npath = "../cc"',
     'build-dependencies = { a = "1" }',
@@ -242,7 +254,7 @@ test("a dependency counts however Cargo.toml writes it", () => {
 
 test("a package put in place of another stops it", () => {
   const plain =
-    'minimumReleaseAge: 1440\nallowBuilds:\n  esbuild: true\n# why\noverrides:\n  "a@^7": 7.1.2\n  b: ^1.2.3 # c\n  \'c\': ">=1.2 <2 || 3.x"\n  a>b: 1.0.0\n';
+    'minimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - foo\nallowBuilds:\n  esbuild: true\n# why\noverrides:\n  "a@^7": 7.1.2\n  b: ^1.2.3 # c\n  \'c\': ">=1.2 <2 || 3.x"\n  a>b: 1.0.0\n';
   refuseReplacements("{}", plain);
   for (const line of [
     "  react: npm:other@1",
@@ -298,11 +310,16 @@ test("the page may take in only what this check reads", (t) => {
     ["src/lib/a.ts", 'new Worker(new URL("../../other/w.ts", import.meta.url));'],
     ["src/a.css", '@import "../other/a.css";'],
     ["src/a.css", '@plugin "../other/plugin.js";'],
+    ["src/a.css", '@config "../other/tailwind.config.js";'],
+    ["src/a.css", '@reference "../other/a.css";'],
+    ["src/a.css", '@forward "../other/a.css";'],
     ["src/a.css", "a { background: url(../other/a.svg); }"],
+    ["src/lib/a.ts", 'import "#send";'],
     ["index.html", '<script type="module" src="/other/send.ts"></script>'],
     ["index.html", '<script type="module" src="other/send.ts"></script>'],
     ["index.html", '<link rel="stylesheet" href="./other/a.css">'],
     ["index.html", '<script type="module">import "/other/send.ts";</script>'],
+    ["index.html", '<script type="module">import "#send";</script>'],
   ]) {
     assert.throws(() => reading(file, text), /does not read|not understood/, text);
   }

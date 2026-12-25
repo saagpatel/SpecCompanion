@@ -39,3 +39,7 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-text-muted);
 }
+
+body {
+  filter: invert(1);
+}

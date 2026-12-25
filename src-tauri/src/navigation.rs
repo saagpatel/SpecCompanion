@@ -1,4 +1,4 @@
-//! The window shows this app and nothing else. A link opens outside, through the opener plugin.
+//! The window shows this app, and nothing else. A link opens outside, through the opener plugin.
 
 use tauri::{plugin::TauriPlugin, Runtime, Url};
 

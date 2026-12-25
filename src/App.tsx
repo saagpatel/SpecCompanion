@@ -3,13 +3,30 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppLayout } from "./components/layout/AppLayout";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { Dashboard } from "./pages/Dashboard";
-import { Settings } from "./pages/Settings";
-import { ProjectView } from "./pages/ProjectView";
-import { SpecView } from "./pages/SpecView";
-import { TestGeneration } from "./pages/TestGeneration";
-import { TestExecution } from "./pages/TestExecution";
-import { Reports } from "./pages/Reports";
-import { ResearchExchange } from "./pages/ResearchExchange";
+import { lazy, Suspense } from "react";
+import type { ReactNode } from "react";
+
+// Pages other than the start page load on demand, so the start page does not
+// download and parse the chart and syntax-highlighting libraries.
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const ProjectView = lazy(() =>
+  import("./pages/ProjectView").then((m) => ({ default: m.ProjectView })),
+);
+const SpecView = lazy(() => import("./pages/SpecView").then((m) => ({ default: m.SpecView })));
+const TestGeneration = lazy(() =>
+  import("./pages/TestGeneration").then((m) => ({ default: m.TestGeneration })),
+);
+const TestExecution = lazy(() =>
+  import("./pages/TestExecution").then((m) => ({ default: m.TestExecution })),
+);
+const Reports = lazy(() => import("./pages/Reports").then((m) => ({ default: m.Reports })));
+const ResearchExchange = lazy(() =>
+  import("./pages/ResearchExchange").then((m) => ({ default: m.ResearchExchange })),
+);
+
+function Lazy({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<p className="text-text-muted">Loading...</p>}>{children}</Suspense>;
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -29,13 +46,62 @@ function App() {
           <Routes>
             <Route element={<AppLayout />}>
               <Route path="/" element={<Dashboard />} />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="/research" element={<ResearchExchange />} />
-              <Route path="/project/:projectId" element={<ProjectView />} />
-              <Route path="/project/:projectId/spec/:specId" element={<SpecView />} />
-              <Route path="/project/:projectId/generate" element={<TestGeneration />} />
-              <Route path="/project/:projectId/execute" element={<TestExecution />} />
-              <Route path="/project/:projectId/reports" element={<Reports />} />
+              <Route
+                path="/settings"
+                element={
+                  <Lazy>
+                    <Settings />
+                  </Lazy>
+                }
+              />
+              <Route
+                path="/research"
+                element={
+                  <Lazy>
+                    <ResearchExchange />
+                  </Lazy>
+                }
+              />
+              <Route
+                path="/project/:projectId"
+                element={
+                  <Lazy>
+                    <ProjectView />
+                  </Lazy>
+                }
+              />
+              <Route
+                path="/project/:projectId/spec/:specId"
+                element={
+                  <Lazy>
+                    <SpecView />
+                  </Lazy>
+                }
+              />
+              <Route
+                path="/project/:projectId/generate"
+                element={
+                  <Lazy>
+                    <TestGeneration />
+                  </Lazy>
+                }
+              />
+              <Route
+                path="/project/:projectId/execute"
+                element={
+                  <Lazy>
+                    <TestExecution />
+                  </Lazy>
+                }
+              />
+              <Route
+                path="/project/:projectId/reports"
+                element={
+                  <Lazy>
+                    <Reports />
+                  </Lazy>
+                }
+              />
               {import.meta.env.DEV && (
                 <Route path="/__error-boundary" element={<ErrorBoundaryProbe />} />
               )}

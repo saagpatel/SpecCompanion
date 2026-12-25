@@ -2,11 +2,17 @@ name: living-spec
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a pull request stops the older run. Other runs never stop each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   mutation:
@@ -38,6 +44,10 @@ jobs:
 
   score:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Symbols for a debugger, which nobody attaches here. Failing tests still name the file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,12 +58,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: living-spec
+          # Pull requests read what main saved. Saving their own copy took them about 30 seconds.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check module layers
         id: layers
         run: sh living-spec/scripts/check-layers.sh
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
-          ruby-version: '3.4'
+          ruby-version: "3.4"
       - name: Run CI regressions
         id: regression
         run: ruby living-spec/scripts/test-ci.rb
@@ -72,7 +84,19 @@ jobs:
         env:
           CARGO_TERM_COLOR: never
           NO_COLOR: "1"
-        run: set -o pipefail; cargo test --locked 2>&1 | tee test-output.txt
+          # Builds a copy of this crate, which takes as long as all other tests together.
+          SLOW_TEST: score_detects_a_real_failure_in_a_temporary_crate_copy
+        # The slow test runs beside the others. If it is ever renamed, the second command runs it.
+        run: |
+          set -o pipefail
+          cargo test --locked --no-run
+          cargo test --locked --test pipeline -- --exact "$SLOW_TEST" > slow-test-output.txt 2>&1 &
+          slow=$!
+          status=0
+          cargo test --locked -- --exact --skip "$SLOW_TEST" 2>&1 | tee test-output.txt || status=$?
+          wait "$slow" || status=$?
+          tee -a test-output.txt < slow-test-output.txt
+          exit "$status"
       - name: Score living spec
         id: score
         if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}

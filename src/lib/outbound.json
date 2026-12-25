@@ -7,10 +7,56 @@
       "when": "Only when you generate tests in LLM (Claude API) mode. One request for each requirement."
     }
   ],
-  "note": "The app contacts no other address. Tests you run are your own code: only isolated Python runs are blocked from the network.",
+  "note": "The app contacts no other address. It does not load pictures that a spec links to. A link in a spec opens in your browser when you click it. Tests you run are your own code: only isolated Python runs are blocked from the network.",
   "audit": {
-    "networkCalls": { "src-tauri/src/services/llm_generator.rs": 2 },
-    "networkPackages": ["reqwest"],
+    "networkCalls": {
+      "src-tauri/src/errors.rs": 1,
+      "src-tauri/src/services/llm_generator.rs": 2
+    },
+    "programs": {
+      "src-tauri/src/services/repository_tests.rs": 1,
+      "src-tauri/src/services/test_runner.rs": 4
+    },
+    "links": {
+      "src/components/layout/ErrorBoundary.tsx": 1,
+      "src/components/spec/SpecViewer.tsx": 1
+    },
+    "senders": {
+      "generate_test_with_llm": [
+        "src-tauri/src/commands/test_gen.rs",
+        "src-tauri/src/services/llm_generator.rs"
+      ]
+    },
+    "networkPackages": ["reqwest", "git2", "tokio", "tauri-plugin-opener", "tauri-plugin-shell"],
+    "offlinePackages": [
+      "@tanstack/react-query",
+      "@tauri-apps/api",
+      "@tauri-apps/plugin-dialog",
+      "prism-react-renderer",
+      "react",
+      "react-dom",
+      "react-markdown",
+      "react-router-dom",
+      "recharts",
+      "web-vitals",
+      "base64",
+      "chrono",
+      "ed25519-dalek",
+      "getrandom",
+      "jsonschema",
+      "keyring",
+      "libc",
+      "pulldown-cmark",
+      "rusqlite",
+      "serde",
+      "serde_json",
+      "sha2",
+      "tauri",
+      "tauri-plugin-dialog",
+      "thiserror",
+      "uuid",
+      "wait-timeout"
+    ],
     "notContacted": ["https://schema.tauri.app/config/2"]
   }
 }

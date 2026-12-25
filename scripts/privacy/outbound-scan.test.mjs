@@ -9,10 +9,11 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
 
 function shipped() {
+  const files = readShipped(root);
   return {
     outbound: JSON.parse(read("src/lib/outbound.json")),
-    files: readShipped(root),
-    dependencies: dependencyNames(read("package.json"), read("src-tauri/Cargo.toml")),
+    files,
+    dependencies: dependencyNames(read("package.json"), read("src-tauri/Cargo.toml"), files),
   };
 }
 
@@ -41,11 +42,56 @@ test("a new plain address fails, in Rust, in the page and without a scheme", () 
 
 test("a new call site fails even when its address is built from pieces", () => {
   const hidden = '\nfetch(["ht", "tps:", "//", "stats", ".exa", "mple"].join(""));';
-  assert.match(withFile("src/App.tsx", hidden).join(), /App\.tsx makes 1 network call/);
+  assert.match(withFile("src/App.tsx", hidden).join(), /App\.tsx: 1 in "networkCalls"/);
   const second = "\nasync fn extra(c: &C) { c.post(addr()).send().await; }";
   assert.match(
     withFile("src-tauri/src/services/llm_generator.rs", second).join(),
-    /makes 3 network call\(s\), the privacy record says 2/,
+    /llm_generator\.rs: 3 in "networkCalls", the privacy record says 2/,
+  );
+});
+
+test("a new started program or opened link fails", () => {
+  const program = '\nfn f() { std::process::Command::new("curl"); }';
+  assert.match(withFile("src-tauri/src/utils.rs", program).join(), /utils\.rs: 1 in "programs"/);
+  for (const link of ["window.open(u)", "location.href = u", '<a target="_blank" href={u}>']) {
+    assert.match(withFile("src/App.tsx", `\n${link}`).join(), /App\.tsx: 1 in "links"/, link);
+  }
+});
+
+test("a new user of a function that sends fails", () => {
+  const app = shipped();
+  const [name] = Object.keys(app.outbound.audit.senders);
+  app.files["src-tauri/src/lib.rs"] += `\n// ${name}(`;
+  assert.match(findUndeclared(app).join(), new RegExp(`lib\\.rs uses ${name}, which sends`));
+});
+
+test("window rules that let the page reach outside fail", () => {
+  const withRules = (change) => {
+    const app = shipped();
+    const config = JSON.parse(app.files["src-tauri/tauri.conf.json"]);
+    config.app.security.csp = change(config.app.security.csp);
+    app.files["src-tauri/tauri.conf.json"] = JSON.stringify(config);
+    return findUndeclared(app).join();
+  };
+  assert.match(
+    withRules(() => null),
+    /the window has no rules/,
+  );
+  assert.match(
+    withRules((csp) => csp.replace("img-src 'self'", "img-src *")),
+    /img-src allows \*/,
+  );
+  assert.match(
+    withRules((csp) => csp.replace("ipc:", "https:")),
+    /connect-src allows https:/,
+  );
+  assert.match(
+    withRules((csp) => csp.replace("form-action 'none'", "")),
+    /leave out form-action/,
+  );
+  assert.match(
+    withRules((csp) => csp.replace("default-src 'self'", "default-src 'self' 'unsafe-inline'")),
+    /default-src allows 'unsafe-inline'/,
   );
 });
 
@@ -56,10 +102,17 @@ test("an address filled in at run time fails", () => {
   );
 });
 
-test("a new networking package fails", () => {
+test("a new package fails until someone sorts it", () => {
   const app = shipped();
-  app.dependencies.push("ureq");
-  assert.match(findUndeclared(app).join(), /package ureq can open connections/);
+  app.dependencies.push("some-new-package");
+  assert.match(findUndeclared(app).join(), /package some-new-package is not sorted/);
+});
+
+test("a package that is imported but not declared is seen", () => {
+  const files = {
+    "src/x.ts": 'import {\n  a,\n} from "hidden-one/sub";\nawait import("@hidden/two");',
+  };
+  assert.deepEqual(dependencyNames("{}", "", files), ["hidden-one", "@hidden/two"]);
 });
 
 test("text about an address the app stopped using fails", () => {

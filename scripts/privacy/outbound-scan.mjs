@@ -1,9 +1,13 @@
-// Compares what the app tells people it sends (src/lib/outbound.json) with
-// what the shipped source can reach. Three independent checks, so an address
-// hidden from one of them still has to get past the others:
-//   1. addresses: every URL, bare domain or IP written in the source
-//   2. call sites: how many network calls each file makes
-//   3. packages: which declared dependencies can open a connection
+// Compares what the app tells people it sends (src/lib/outbound.json) with the
+// shipped source. It checks where data can go, not what is in it: whoever adds
+// a call has to write that part, and a person has to read it.
+//   1. window rules: the page itself may not connect, load or post anywhere
+//   2. addresses: every URL, bare domain or IP written in the source
+//   3. ways out: network calls, started programs and opened links, by file
+//   4. senders: who calls the functions that send
+//   5. packages: every direct dependency is sorted into networked or offline
+// It does not read the packages themselves, and it can be fooled by code that
+// is written to fool it.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
@@ -13,25 +17,44 @@ const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json|html|css|svg|plist|toml)$/;
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const IMPORTS_TEST =
   /\b(from|import|require)\b[\s(]*["'`][^"'`\n]*\.(test|spec)(\.[cm]?[jt]sx?)?["'`]/;
-const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+const LOOPBACK = /^((ipc\.)?localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 const NAMESPACE = /^https?:\/\/www\.w3\.org\/(1999|2000)\/[\w/]+$/;
 
-const NETWORK_CALLS = [
-  // Rust
-  /\breqwest::(get\b|blocking\b|Client\b|ClientBuilder\b)/g,
-  /\.send\s*\(\s*\)/g,
-  /\b(ureq|hyper|isahc|surf|tungstenite|tokio_tungstenite)::/g,
-  /\b(TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b/g,
-  /\bCommand::new\s*\(\s*"(?:[^"]*\/)?(curl|wget|nc|ssh|scp|rsync|open|osascript)"/g,
-  // JavaScript
-  /\bfetch\b\s*(\(|\]|\?\.|["'`]\s*\])/g,
-  /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
-  /\baxios\b/g,
-  /@tauri-apps\/plugin-(http|websocket|upload|opener|shell)/g,
-];
+// What the page may use. Anything else in the window rules is a way out.
+const PAGE_SOURCES = new Set([
+  "'self'",
+  "'none'",
+  "data:",
+  "blob:",
+  "ipc:",
+  "http://ipc.localhost",
+]);
+// These do not fall back to default-src, so they must be written out.
+const PAGE_RULES = ["default-src", "form-action", "base-uri"];
 
-const NETWORK_PACKAGE =
-  /^(reqwest|ureq|hyper(-.*)?|isahc|surf|curl|attohttpc|tungstenite|tokio-tungstenite|quinn|tonic|sentry.*|tauri-plugin-(http|websocket|upload|updater|aptabase)|axios|got|ky|node-fetch|undici|socket\.io.*|@sentry\/.*|@tauri-apps\/plugin-(http|websocket|upload|updater))$/;
+const WAYS_OUT = {
+  networkCalls: [
+    // Rust
+    /\breqwest\b/g,
+    /\.send\s*\(\s*\)/g,
+    /\b(ureq|hyper|isahc|surf|tungstenite|tokio_tungstenite)::/g,
+    /\b(TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b/g,
+    /\b(RemoteCallbacks|FetchOptions|PushOptions|RepoBuilder|find_remote|remote_anonymous|Repository::clone)\b/g,
+    // JavaScript
+    /\bfetch\b\s*(\(|\]|\?\.|["'`]\s*\])/g,
+    /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
+    /\baxios\b/g,
+    /@tauri-apps\/plugin-(http|websocket|upload|opener|shell)/g,
+  ],
+  programs: [/\bCommand::new\b/g, /\bsidecar\b/g],
+  links: [
+    /\bwindow\s*\.\s*open\b/g,
+    /\blocation\s*\.\s*(assign|replace|href)\b|\blocation\s*=(?!=)/g,
+    /\btarget\s*[=:]\s*["'{]+_/g,
+    /\bopen_?url\b/gi,
+    /<webview\b|http-equiv/gi,
+  ],
+};
 
 const URL_TEXT = /\b(https?|wss?|ftp):\/\/([^\s"'`<>\\)]*)/gi;
 const BARE_DOMAIN =
@@ -58,8 +81,17 @@ export function readShipped(root) {
   return files;
 }
 
-export function dependencyNames(packageJson, cargoToml) {
+/** Direct dependencies that ship: declared ones, and any other the page imports. */
+export function dependencyNames(packageJson, cargoToml, files = {}) {
   const npm = Object.keys(JSON.parse(packageJson).dependencies ?? {});
+  for (const [file, text] of Object.entries(files)) {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+    for (const [, name] of text.matchAll(
+      /(?:^\s*(?:import|export)\b[^"'`;()=]*\bfrom\s*|^\s*import\s*|^\s*\}\s*from\s*|\b(?:import|require)\s*\(\s*)["'`]((?:@[\w.-]+\/)?[\w][\w.-]*)(?:\/[^"'`]*)?["'`]/gm,
+    )) {
+      npm.push(name);
+    }
+  }
   const cargo = [];
   let inDependencies = false;
   for (const line of cargoToml.split("\n")) {
@@ -73,14 +105,40 @@ export function dependencyNames(packageJson, cargoToml) {
       if (name) cargo.push(name);
     }
   }
-  return [...npm, ...cargo];
+  return [...new Set([...npm, ...cargo])];
+}
+
+function pageProblems(config) {
+  const { csp } = JSON.parse(config).app?.security ?? {};
+  if (typeof csp !== "string")
+    return ["the window has no rules (csp), so the page can connect anywhere"];
+  const rules = new Map(
+    csp.split(";").map((rule) => {
+      const [name, ...sources] = rule.trim().split(/\s+/);
+      return [name, sources];
+    }),
+  );
+  const problems = PAGE_RULES.filter((name) => !rules.has(name)).map(
+    (name) => `the window rules leave out ${name}`,
+  );
+  for (const [name, sources] of rules) {
+    if (sources.length === 0) problems.push(`the window rule ${name} is empty`);
+    for (const source of sources) {
+      const inlineStyle = name === "style-src" && source === "'unsafe-inline'";
+      if (!PAGE_SOURCES.has(source) && !inlineStyle) {
+        problems.push(`the window rule ${name} allows ${source}`);
+      }
+    }
+  }
+  return problems;
 }
 
 /** Returns one plain sentence per mismatch. An empty list means the text is true. */
 export function findUndeclared({ outbound, files, dependencies }) {
-  const problems = [];
+  const problems = pageProblems(files["src-tauri/tauri.conf.json"]);
   const hosts = new Set(outbound.destinations.map((d) => d.host.toLowerCase()));
-  const { networkCalls, networkPackages, notContacted } = outbound.audit;
+  const { audit } = outbound;
+  const { notContacted } = audit;
   const seenHosts = new Set();
 
   const checkHost = (file, host, shown) => {
@@ -98,7 +156,7 @@ export function findUndeclared({ outbound, files, dependencies }) {
     }
     for (const [url, , rest] of text.matchAll(URL_TEXT)) {
       if (notContacted.includes(url) || NAMESPACE.test(url)) continue;
-      const host = rest.replace(/^[^/@]*@/, "").match(/^(\[[^\]]*\]|[^/:?#]*)/)[0];
+      const host = rest.replace(/^[^/@]*@/, "").match(/^(\[[^\]]*\]|[^/:?#;]*)/)[0];
       checkHost(file, host || "(built at run time)", url);
     }
     for (const [, host] of text.matchAll(BARE_DOMAIN)) {
@@ -106,24 +164,44 @@ export function findUndeclared({ outbound, files, dependencies }) {
     }
     for (const [, host] of text.matchAll(BARE_IP)) checkHost(file, host, host);
 
-    const calls = NETWORK_CALLS.reduce((n, re) => n + [...text.matchAll(re)].length, 0);
-    const declared = networkCalls[file] ?? 0;
-    if (calls !== declared) {
-      problems.push(`${file} makes ${calls} network call(s), the privacy record says ${declared}`);
+    for (const [kind, patterns] of Object.entries(WAYS_OUT)) {
+      const found = patterns.reduce((n, re) => n + [...text.matchAll(re)].length, 0);
+      const declared = audit[kind][file] ?? 0;
+      if (found !== declared) {
+        problems.push(`${file}: ${found} in "${kind}", the privacy record says ${declared}`);
+      }
     }
   }
 
+  for (const [name, declared] of Object.entries(audit.senders)) {
+    const word = new RegExp(`\\b${name}\\b`);
+    const users = Object.keys(files).filter(
+      (f) => f !== "src/lib/outbound.json" && word.test(files[f]),
+    );
+    for (const file of users) {
+      if (!declared.includes(file)) problems.push(`${file} uses ${name}, which sends data out`);
+    }
+    for (const file of declared) {
+      if (!users.includes(file)) problems.push(`the privacy record says ${file} uses ${name}`);
+    }
+  }
   for (const host of hosts) {
     if (!seenHosts.has(host)) problems.push(`the privacy text names ${host}, but no code uses it`);
   }
-  for (const file of Object.keys(networkCalls)) {
-    if (!(file in files)) problems.push(`the privacy record lists ${file}, which is gone`);
-  }
-  const capable = dependencies.filter((name) => NETWORK_PACKAGE.test(name)).sort();
-  for (const name of capable) {
-    if (!networkPackages.includes(name)) {
-      problems.push(`package ${name} can open connections and is not in the privacy record`);
+  for (const kind of Object.keys(WAYS_OUT)) {
+    for (const file of Object.keys(audit[kind])) {
+      if (!(file in files)) problems.push(`the privacy record lists ${file}, which is gone`);
     }
+  }
+  const sorted = new Set([...audit.networkPackages, ...audit.offlinePackages]);
+  for (const name of dependencies) {
+    if (!sorted.has(name)) {
+      problems.push(`package ${name} is not sorted into networked or offline packages`);
+    }
+  }
+  for (const name of sorted) {
+    if (!dependencies.includes(name))
+      problems.push(`the privacy record lists package ${name}, which is gone`);
   }
   return problems;
 }

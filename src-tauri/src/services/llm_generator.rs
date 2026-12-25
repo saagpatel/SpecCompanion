@@ -1,6 +1,5 @@
 use crate::errors::AppError;
 use crate::models::spec::Requirement;
-use crate::services::codebase_scanner::CodeSymbol;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -35,14 +34,14 @@ fn client() -> Result<reqwest::Client, AppError> {
         .map_err(AppError::Http)
 }
 
+/// Sends the requirement and the name of the framework, and nothing of the code: a name found in it
+/// could be a password in a text or a comment.
 pub async fn generate_test_with_llm(
     api_key: &str,
     requirement: &Requirement,
     framework: &str,
-    symbols: &[CodeSymbol],
 ) -> Result<String, AppError> {
-    let context = build_context(symbols);
-    let prompt = build_prompt(requirement, framework, &context);
+    let prompt = build_prompt(requirement, framework);
 
     let client = client()?;
     let request = ClaudeRequest {
@@ -85,22 +84,7 @@ pub async fn generate_test_with_llm(
     Ok(code)
 }
 
-fn build_context(symbols: &[CodeSymbol]) -> String {
-    if symbols.is_empty() {
-        return String::from("No codebase context available.");
-    }
-
-    let mut context = String::from("Codebase symbols:\n");
-    for sym in symbols.iter().take(30) {
-        context.push_str(&format!(
-            "- {} {} (in {})\n",
-            sym.kind, sym.name, sym.file_path
-        ));
-    }
-    context
-}
-
-fn build_prompt(requirement: &Requirement, framework: &str, context: &str) -> String {
+fn build_prompt(requirement: &Requirement, framework: &str) -> String {
     let framework_info = match framework {
         "jest" => "Jest (JavaScript/TypeScript testing framework). Use describe/it/expect syntax.",
         "pytest" => "pytest (Python testing framework). Use class/def test_ patterns with assert statements.",
@@ -118,8 +102,6 @@ Priority: {}
 
 Test framework: {}
 
-{}
-
 Generate a comprehensive test that:
 1. Has clear arrange/act/assert structure
 2. Includes meaningful assertions (not just placeholders)
@@ -132,7 +114,6 @@ Generate a comprehensive test that:
         requirement.req_type,
         requirement.priority,
         framework_info,
-        context,
         requirement.id
     )
 }

@@ -3,7 +3,8 @@
 build:
 	cargo build --locked --manifest-path src-tauri/Cargo.toml --release
 
-# Everything a merge relies on that runs offline. The browser tests stay in `pnpm ui:gate`.
+# Format, lint, types, script tests and Rust tests. Not in here, but run by GitHub: the browser
+# and Lighthouse tests, the living-spec suite, the oldest supported Rust and the app bundle.
 check:
 	@for tool in cargo pnpm node; do command -v $$tool >/dev/null 2>&1 || { echo "Missing $$tool. Install it, then run pnpm install --frozen-lockfile." >&2; exit 127; }; done
 	cargo fmt --manifest-path src-tauri/Cargo.toml -- --check

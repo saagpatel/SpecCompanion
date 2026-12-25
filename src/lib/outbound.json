@@ -80,9 +80,7 @@
     "limits": {
       "src-tauri/src/lib.rs": [".plugin(navigation::guard())"],
       "src-tauri/src/navigation.rs": [".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"],
-      "src/components/spec/SpecViewer.tsx": [
-        "img: ({ alt }) => ( <span className=\"text-xs text-text-muted italic\">[Picture not loaded"
-      ]
+      "src/components/spec/SpecViewer.tsx": ["img: ({ alt }) =>", "[Picture not loaded"]
     }
   }
 }

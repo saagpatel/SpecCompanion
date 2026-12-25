@@ -61,7 +61,14 @@ const SAMPLES = {
       "for m in repo.submodules() {",
       "b.clone_recurse(u)",
     ],
-    ["await fetch(u)", "window.fetch(u)", "globalThis.fetch(u)", "self.fetch(u)", "fetch?.(u)"],
+    [
+      "await fetch(u)",
+      "window.fetch(u)",
+      "globalThis.fetch(u)",
+      "self.fetch(u)",
+      "fetch?.(u)",
+      "createClient({ fetch })",
+    ],
     [
       "new WebSocket(u)",
       "new XMLHttpRequest()",
@@ -296,7 +303,7 @@ test("the app's own limits have to stay", () => {
 
 test("ordinary code raises no alarm", () => {
   for (const [file, code] of [
-    ["src/App.tsx", "const location = useLocation();"],
+    ["src/App.tsx", "const location = useLocation(); const w: WebviewWindow = x;"],
     ["src-tauri/src/utils.rs", 'let location = 3; run("install.sh"); let x = "log.info";'],
     [
       "src-tauri/src/utils.rs",

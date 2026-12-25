@@ -33,7 +33,7 @@ export const WAYS_OUT = {
     /\b(TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b/g,
     /\b(RemoteCallbacks|(Fetch|Push)Options|RepoBuilder|find_remote|remote_anonymous)\b/g,
     /\bRepository::clone\w*|\bsubmodules?\s*\(|\.clone_recurse\b/g,
-    /(?<![\w.]|\bfn |\bfunction )(window\.|globalThis\.|self\.)?fetch(\(|\?\.)/g,
+    /(?<![\w.]|\bfn |\bfunction )(window\.|globalThis\.|self\.)?fetch(\(|\?\.)|\{\s*fetch\s*[,}]/g,
     /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
     /\baxios\b/g,
     /@tauri-apps\/plugin-(http|websocket|upload)\b/g,
@@ -49,7 +49,7 @@ export const WAYS_OUT = {
     /\bhref=\{(?!["`]#)/g,
     /\b(OpenerExt|open_url|open_path|openUrl|openPath)\b|\.opener\s*\(\s*\)|plugin:opener|@tauri-apps\/plugin-opener/g,
     /<webview\b|http-equiv/gi,
-    /\bWebviewWindow(Builder)?\b|\bWebviewUrl::External\b|\.navigate\s*\(/g,
+    /\bWebviewWindowBuilder\b|\bnew WebviewWindow\b|\bWebviewUrl::External\b|\.navigate\s*\(/g,
   ],
 };
 

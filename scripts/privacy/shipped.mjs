@@ -3,9 +3,15 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
-const SHIPPED = ["src", "src-tauri/src", "src-tauri/capabilities", "public"];
+const SHIPPED = [
+  "src",
+  "src-tauri/src",
+  "src-tauri/capabilities",
+  "src-tauri/permissions",
+  "public",
+];
 const SHIPPED_FILES = ["index.html", "src-tauri/build.rs", "src-tauri/Info.plist"];
-export const TAURI_CONFIG = /^(tauri(\.\w+)?\.conf\.json5?|Tauri(\.\w+)?\.toml)$/;
+export const TAURI_CONFIG = /^(tauri(\.[\w-]+)?\.conf\.json5?|Tauri(\.[\w-]+)?\.toml)$/;
 const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json5?|html|css|svg|plist|toml)$/;
 const TEST_FILE = /^src\/(.*\.(test|spec)\.[cm]?[jt]sx?|(.*\/)?__mocks__\/.*|test-setup\.ts)$/;
 
@@ -79,7 +85,9 @@ function readRust(text) {
 /** Leaves out what stands in brackets behind #[cfg(test)]: a module, a function, an import. */
 function rustWithoutTests(text) {
   let { code, shape } = readRust(text);
-  const marked = /#\[cfg\(test\)\][^{;]*\{/g;
+  // Only in front of an item. A marked enum variant or field has no brackets of its own.
+  const marked =
+    /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*(?:mod|fn|use|impl|struct|enum|trait)\b[^{;]*\{/g;
   for (let found = marked.exec(shape); found; found = marked.exec(shape)) {
     let end = marked.lastIndex;
     for (let depth = 1; depth > 0 && end < shape.length; end++) {
@@ -109,20 +117,23 @@ export function readShipped(root) {
   for (const path of paths.flatMap((p) => walk(root, p))) {
     files[path] = shippedCode(path, readFileSync(join(root, path), "utf8"));
   }
-  // The compiler leaves out a module when every line that declares it is marked as a test.
+  // The compiler leaves out a module when every line that declares it is marked as a test,
+  // in main.rs and in lib.rs.
+  const onlyTests = new Map();
   for (const [file, text] of Object.entries(files)) {
     if (!file.endsWith(".rs")) continue;
     const folder = file.replace(/(\/(lib|main|mod))?\.rs$/, "");
-    const declared = [
-      ...text.matchAll(/((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g),
-    ].map(([, marks, name]) => [marks.includes("#[cfg(test)]"), name]);
-    for (const [, name] of declared) {
-      if (declared.some(([isTest, other]) => other === name && !isTest)) continue;
-      for (const path of Object.keys(files)) {
-        if (path === `${folder}/${name}.rs` || path.startsWith(`${folder}/${name}/`)) {
-          delete files[path];
-        }
-      }
+    for (const [, marks, name] of text.matchAll(
+      /((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g,
+    )) {
+      const module = `${folder}/${name}`;
+      onlyTests.set(module, marks.includes("#[cfg(test)]") && (onlyTests.get(module) ?? true));
+    }
+  }
+  for (const [module, isTest] of onlyTests) {
+    if (!isTest) continue;
+    for (const path of Object.keys(files)) {
+      if (path === `${module}.rs` || path.startsWith(`${module}/`)) delete files[path];
     }
   }
   return files;

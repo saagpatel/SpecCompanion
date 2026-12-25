@@ -24,6 +24,18 @@ test("comments and tests do not count", () => {
   }
 });
 
+test("a mark on a part of something hides nothing behind it", () => {
+  const sends = 'impl Backend { fn a() { Command::new("curl") } }';
+  for (const code of [
+    `enum Backend { Real, #[cfg(test)] Fake }\n${sends}`,
+    `struct Backend { #[cfg(test)] fake: bool, }\n${sends}`,
+    `fn b() { C { #[cfg(test)] fake, } }\n${sends}`,
+    `fn b() { match x { #[cfg(test)] Fake => 1, _ => { 2 } } }\n${sends}`,
+  ]) {
+    assert.equal(shippedCode("x.rs", code), code);
+  }
+});
+
 test("nothing hides behind what only looks like a comment", () => {
   for (const [file, code] of [
     ["x.ts", 'const a = "//"; fetch(u)'],
@@ -60,10 +72,14 @@ test("only files that do not ship are left out", (t) => {
     "src-tauri/tauri.conf.json": "{}",
     "src-tauri/tauri.macos.conf.json": "{}",
     "src-tauri/tauri.linux.conf.json5": "{}",
+    "src-tauri/tauri.app-store.conf.json": "{}",
+    "src-tauri/permissions/own.toml": "ships",
+    "src-tauri/src/main.rs": "#[cfg(test)] mod shared;",
+    "src-tauri/src/shared.rs": "ships",
     "public/a.svg": "ships",
     "src/a.css": "ships",
     "src-tauri/src/lib.rs":
-      "// #[cfg(test)] mod utils;\nmod utils;\n#[cfg(test)]\nmod only_test;\n#[cfg(test)]\nmod net;\n#[cfg(not(test))]\nmod net;\n#[cfg(test)]\nmod tests {\n    fetch(u);\n}\nfn last() {}\n",
+      "// #[cfg(test)] mod utils;\nmod utils;\nmod shared;\n#[cfg(test)]\nmod only_test;\n#[cfg(test)]\nmod net;\n#[cfg(not(test))]\nmod net;\n#[cfg(test)]\nmod tests {\n    fetch(u);\n}\nfn last() {}\n",
     "src-tauri/src/utils.rs": "ships",
     "src-tauri/src/net.rs": "ships",
     "src-tauri/src/only_test.rs": "x",

@@ -30,6 +30,10 @@ export function SpecViewer({ content }: Props) {
             );
           },
           strong: ({ children }) => <strong className="text-text font-semibold">{children}</strong>,
+          // A picture in a spec would be fetched from its server just by opening the spec.
+          img: ({ alt }) => (
+            <span className="text-xs text-text-muted italic">[Picture not loaded{alt ? `: ${alt}` : ""}]</span>
+          ),
           a: ({ children, href }) => (
             <a href={href} className="text-primary-light hover:underline" target="_blank" rel="noreferrer">
               {children}

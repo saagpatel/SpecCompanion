@@ -1,4 +1,4 @@
-import { Component } from "react";
+import { Component, createRef } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { PageNotLoaded } from "../../lib/loadPage";
@@ -14,6 +14,8 @@ interface State {
 }
 
 export class ErrorBoundary extends Component<Props, State> {
+  private heading = createRef<HTMLHeadingElement>();
+
   constructor(props: Props) {
     super(props);
     this.state = { hasError: false, error: null };
@@ -25,6 +27,9 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error("Uncaught error:", error, errorInfo);
+    if (error instanceof PageNotLoaded) console.error("Reason:", error.reason);
+    // What had the focus is gone, or was the button that did not help.
+    this.heading.current?.focus();
   }
 
   handleReset = () => {
@@ -55,7 +60,12 @@ export class ErrorBoundary extends Component<Props, State> {
             <p className="text-danger mb-2 text-xs font-semibold tracking-wide uppercase">
               Recovery needed
             </p>
-            <h1 id="error-boundary-title" className="text-text mb-3 text-2xl font-bold">
+            <h1
+              ref={this.heading}
+              id="error-boundary-title"
+              tabIndex={-1}
+              className="text-text mb-3 text-2xl font-bold outline-none"
+            >
               Something went wrong
             </h1>
             <p id="error-boundary-message" className="text-text-muted mb-6 text-sm leading-6">

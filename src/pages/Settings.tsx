@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useSettings, useSaveSettings } from "../hooks/useTestGeneration";
+import { PrivacyBox } from "../components/settings/PrivacyBox";
 import type { AppSettings } from "../lib/types";
 
 export function Settings() {
@@ -77,6 +78,8 @@ export function Settings() {
             analysis does not need it.
           </p>
         </div>
+
+        <PrivacyBox />
 
         {/* Default Framework */}
         <div>

@@ -1,0 +1,16 @@
+{
+  "destinations": [
+    {
+      "name": "Anthropic",
+      "host": "api.anthropic.com",
+      "sends": "The requirement you picked (its text, ID, section, type and priority), the names, kinds and file paths of up to 30 symbols from the codebase, and your API key.",
+      "when": "Only when you generate tests in LLM (Claude API) mode. One request for each requirement."
+    }
+  ],
+  "note": "The app contacts no other address. Tests you run are your own code: only isolated Python runs are blocked from the network.",
+  "audit": {
+    "networkCalls": { "src-tauri/src/services/llm_generator.rs": 2 },
+    "networkPackages": ["reqwest"],
+    "notContacted": ["https://schema.tauri.app/config/2"]
+  }
+}

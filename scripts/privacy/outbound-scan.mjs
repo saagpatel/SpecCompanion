@@ -1,0 +1,121 @@
+// Compares what the app tells people it sends (src/lib/outbound.json) with
+// what the shipped source can reach. Three independent checks, so an address
+// hidden from one of them still has to get past the others:
+//   1. addresses: every URL, bare domain or IP written in the source
+//   2. call sites: how many network calls each file makes
+//   3. packages: which declared dependencies can open a connection
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+
+const SHIPPED = ["src", "src-tauri/src", "src-tauri/capabilities", "src-tauri/build.rs", "public"];
+const SHIPPED_FILES = ["index.html", "src-tauri/tauri.conf.json", "src-tauri/Info.plist"];
+const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json|html|css|svg|plist|toml)$/;
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+const NAMESPACE = /^https?:\/\/www\.w3\.org\/(1999|2000)\/[\w/]+$/;
+
+const NETWORK_CALLS = [
+  // Rust
+  /\breqwest::(get\b|blocking\b|Client\b|ClientBuilder\b)/g,
+  /\.send\s*\(\s*\)/g,
+  /\b(ureq|hyper|isahc|surf|tungstenite|tokio_tungstenite)::/g,
+  /\b(TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b/g,
+  /\bCommand::new\s*\(\s*"(?:[^"]*\/)?(curl|wget|nc|ssh|scp|rsync|open|osascript)"/g,
+  // JavaScript
+  /\bfetch\b\s*(\(|\]|\?\.|["'`]\s*\])/g,
+  /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
+  /\baxios\b/g,
+  /@tauri-apps\/plugin-(http|websocket|upload|opener|shell)/g,
+];
+
+const NETWORK_PACKAGE =
+  /^(reqwest|ureq|hyper(-.*)?|isahc|surf|curl|attohttpc|tungstenite|tokio-tungstenite|quinn|tonic|sentry.*|tauri-plugin-(http|websocket|upload|updater|aptabase)|axios|got|ky|node-fetch|undici|socket\.io.*|@sentry\/.*|@tauri-apps\/plugin-(http|websocket|upload|updater))$/;
+
+const URL_TEXT = /\b(https?|wss?|ftp):\/\/([^\s"'`<>\\)]*)/gi;
+const BARE_DOMAIN =
+  /["'`]((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|ai|app|co|cloud|xyz|me|info|us|uk|eu|sh))(?=["'`/:])/gi;
+const BARE_IP = /["'`](\d{1,3}(?:\.\d{1,3}){3})(?=["'`/:])/g;
+
+function walk(path, out = []) {
+  let stat;
+  try {
+    stat = statSync(path);
+  } catch {
+    return out;
+  }
+  if (stat.isDirectory()) for (const name of readdirSync(path)) walk(join(path, name), out);
+  else if (TEXT_FILE.test(path)) out.push(path);
+  return out;
+}
+
+export function readShipped(root) {
+  const files = {};
+  for (const path of [...SHIPPED, ...SHIPPED_FILES].flatMap((p) => walk(join(root, p)))) {
+    files[relative(root, path).split(sep).join("/")] = readFileSync(path, "utf8");
+  }
+  return files;
+}
+
+export function dependencyNames(packageJson, cargoToml) {
+  const npm = Object.keys(JSON.parse(packageJson).dependencies ?? {});
+  const cargo = [];
+  let inDependencies = false;
+  for (const line of cargoToml.split("\n")) {
+    const table = line.match(/^\s*\[(.+)\]\s*$/)?.[1];
+    if (table) {
+      inDependencies = /(^|\.)dependencies$/.test(table);
+      const single = table.match(/(?:^|\.)dependencies\.([\w-]+)$/)?.[1];
+      if (single) cargo.push(single);
+    } else if (inDependencies) {
+      const name = line.match(/^\s*([\w-]+)\s*(=|\.)/)?.[1];
+      if (name) cargo.push(name);
+    }
+  }
+  return [...npm, ...cargo];
+}
+
+/** Returns one plain sentence per mismatch. An empty list means the text is true. */
+export function findUndeclared({ outbound, files, dependencies }) {
+  const problems = [];
+  const hosts = new Set(outbound.destinations.map((d) => d.host.toLowerCase()));
+  const { networkCalls, networkPackages, notContacted } = outbound.audit;
+  const seenHosts = new Set();
+
+  const checkHost = (file, host, shown) => {
+    const name = host.toLowerCase();
+    if (hosts.has(name)) seenHosts.add(name);
+    else if (!LOOPBACK.test(name)) {
+      problems.push(`${file} names an address the privacy text does not mention: ${shown}`);
+    }
+  };
+
+  for (const [file, text] of Object.entries(files)) {
+    if (file === "src/lib/outbound.json") continue;
+    for (const [url, , rest] of text.matchAll(URL_TEXT)) {
+      if (notContacted.includes(url) || NAMESPACE.test(url)) continue;
+      const host = rest.replace(/^[^/@]*@/, "").match(/^(\[[^\]]*\]|[^/:?#]*)/)[0];
+      checkHost(file, host || "(built at run time)", url);
+    }
+    for (const [, host] of text.matchAll(BARE_DOMAIN)) checkHost(file, host, host);
+    for (const [, host] of text.matchAll(BARE_IP)) checkHost(file, host, host);
+
+    const calls = NETWORK_CALLS.reduce((n, re) => n + [...text.matchAll(re)].length, 0);
+    const declared = networkCalls[file] ?? 0;
+    if (calls !== declared) {
+      problems.push(`${file} makes ${calls} network call(s), the privacy record says ${declared}`);
+    }
+  }
+
+  for (const host of hosts) {
+    if (!seenHosts.has(host)) problems.push(`the privacy text names ${host}, but no code uses it`);
+  }
+  for (const file of Object.keys(networkCalls)) {
+    if (!(file in files)) problems.push(`the privacy record lists ${file}, which is gone`);
+  }
+  const capable = dependencies.filter((name) => NETWORK_PACKAGE.test(name)).sort();
+  for (const name of capable) {
+    if (!networkPackages.includes(name)) {
+      problems.push(`package ${name} can open connections and is not in the privacy record`);
+    }
+  }
+  return problems;
+}

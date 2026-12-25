@@ -14,6 +14,11 @@ test("comments and tests do not count", () => {
     ["x.rs", 'a /// See https://docs.rs/git2\nb /* c /* d */ don"t e */ f', "abf"],
     ["x.css", "a{} /* https://docs.example.com */ b{}", "a{}b{}"],
     ["x.html", "<!-- https://docs.example.com --><p>", "<p>"],
+    [
+      "x.html",
+      '<!--><script src="a"></script><!-- <script>b</script> -->',
+      '<scriptsrc="a"></script>',
+    ],
     ["x.plist", '<!DOCTYPE plist PUBLIC "x" "http://www.apple.com/x.dtd"><plist>', "<plist>"],
     ["x.rs", "#[cfg(test)] mod tests {}\nfn a() { b() }", "fna(){b()}"],
     ["x.rs", 'mod a { #[cfg(test)] mod t { fn x() { "}" } }\n fn c() {} }', "moda{fnc(){}}"],
@@ -31,6 +36,8 @@ test("a mark on a part of something hides nothing behind it", () => {
     `struct Backend { #[cfg(test)] fake: bool, }\n${sends}`,
     `fn b() { C { #[cfg(test)] fake, } }\n${sends}`,
     `fn b() { match x { #[cfg(test)] Fake => 1, _ => { 2 } } }\n${sends}`,
+    `enum E { A(#[cfg(test)] fn(u8), u8) }\n${sends}`,
+    `struct F(#[cfg(test)] unsafe fn(), u8);\n${sends}`,
   ]) {
     assert.equal(shippedCode("x.rs", code), code);
   }
@@ -50,7 +57,14 @@ test("nothing hides behind what only looks like a comment", () => {
     ["x.rs", 'let a = r#"/* " "#; b()'],
     ["x.rs", 'let a = br"\\"; b("//")'],
     ["x.rs", "fn f<'a>(x: &'a str) { g(\"//\") }"],
+    ["x.rs", 'let a = cr#"/* " "#; b()'],
+    ["x.rs", `let a = ['\u{1F600}','"']; send("//x.example.com")`],
     ["x.json", '{"a": "https://x.example.com"}'],
+    ["x.css", 'a{content:"/*"} b{background:url(https://x.example.com)} c{content:"*/"}'],
+    ["x.css", "a{background:url(/*)} b{background:url(https://x.example.com/*/)}"],
+    ["x.html", '<script>a = "<!--"; fetch(u); b = "-->"</script>'],
+    ["x.html", '<p title="<!--"><script src="//x.example.com"></script><p title="-->">'],
+    ["x.svg", "<![CDATA[<!--]]><image href='//x.example.com'/><![CDATA[-->]]>"],
   ]) {
     assert.equal(shippedCode(file, code), code);
   }
@@ -117,4 +131,30 @@ test("every package counts, declared or only imported", () => {
     "big-one",
     "libc",
   ]);
+});
+
+test("a dependency counts however Cargo.toml writes it", () => {
+  const names = (cargo) => dependencyNames("{}", cargo);
+  for (const [cargo, wanted] of [
+    ['[dependencies] # shipped\na = "1" # one\n"b-c" = "1"\nd.version = "1"', ["a", "b-c", "d"]],
+    ['["dependencies"]\na = "1"\n[[bin]]\nname = "x"', ["a"]],
+    ['[ dependencies . "a-b" ] # [x]\nversion = "1"', ["a-b"]],
+    ["[target.'cfg(any(unix, windows))'.dependencies] # x\na = \"1\"", ["a"]],
+    ['[dependencies]\nfine = { version = "1", package = "git2" }', ["fine", "git2"]],
+    ['[dependencies.fine]\npackage = "git2"', ["fine", "git2"]],
+    [
+      '[dev-dependencies]\na = { package = "b" }\n[target.x.build-dependencies.c]\nversion = "1"',
+      [],
+    ],
+    ['[package]\ndescription = "Reads dependencies" # dependencies', []],
+  ]) {
+    assert.deepEqual(names(cargo), wanted, cargo);
+  }
+  for (const cargo of [
+    'dependencies = { a = "1" }',
+    'dependencies.a = "1"',
+    "[dependencies.a.b]",
+  ]) {
+    assert.throws(() => names(cargo), /not understood/, cargo);
+  }
 });

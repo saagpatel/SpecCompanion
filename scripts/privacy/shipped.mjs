@@ -55,7 +55,7 @@ function scriptWithoutComments(file, text) {
 }
 
 const RUST_PART =
-  /b?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\u\{[^}]*\}|\\x..|\\.|[^'\\])'|\/\/[^\n]*|\/\*|\w+|[\s\S]/gy;
+  /[bc]?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\u\{[^}]*\}|\\x..|\\.|[^'\\])'|\/\/[^\n]*|\/\*|\w+|[\s\S]/guy;
 
 /** The code, and the same with its texts blanked out so that brackets can be counted. */
 function readRust(text) {
@@ -77,7 +77,7 @@ function readRust(text) {
       continue;
     }
     code += part[0];
-    shape += /^(b?r#*"|"|'.)/.test(part[0]) ? "_".repeat(part[0].length) : part[0];
+    shape += /^([bc]?r#*"|"|'.)/u.test(part[0]) ? "_".repeat(part[0].length) : part[0];
   }
   return { code, shape };
 }
@@ -85,9 +85,10 @@ function readRust(text) {
 /** Leaves out what stands in brackets behind #[cfg(test)]: a module, a function, an import. */
 function rustWithoutTests(text) {
   let { code, shape } = readRust(text);
-  // Only in front of an item. A marked enum variant or field has no brackets of its own.
+  // Only in front of an item. A marked enum variant or field has no brackets of its own, and an
+  // `fn` without a name is a type.
   const marked =
-    /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*(?:mod|fn|use|impl|struct|enum|trait)\b[^{;]*\{/g;
+    /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*(?:(?:mod|fn|struct|enum|trait)\s+\w|(?:use|impl)\b)[^{;]*\{/g;
   for (let found = marked.exec(shape); found; found = marked.exec(shape)) {
     let end = marked.lastIndex;
     for (let depth = 1; depth > 0 && end < shape.length; end++) {
@@ -100,12 +101,17 @@ function rustWithoutTests(text) {
   return code;
 }
 
+const CSS_COMMENT =
+  /("(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|url\(\s*[^\s"')][^)]*\))|\/\*[\s\S]*?\*\//gi;
+// A script, a style, a raw part and a tag with its texts can contain what looks like a comment.
+const PAGE_COMMENT =
+  /(<(script|style)\b[\s\S]*?(?:<\/\2\s*>|$)|<!\[CDATA\[[\s\S]*?\]\]>|<\w(?:"[^"]*"|'[^']*'|[^"'>])*>)|<!--(?:-?>|[\s\S]*?--!?>)|<!DOCTYPE[^>]*>/gi;
+
 export function shippedCode(file, text) {
   if (file.endsWith(".rs")) return rustWithoutTests(text);
   if (/\.[cm]?[jt]sx?$/.test(file)) return scriptWithoutComments(file, text);
-  if (file.endsWith(".css")) return text.replace(/\/\*[\s\S]*?\*\//g, " ");
-  if (/\.(html|svg|plist)$/.test(file))
-    return text.replace(/<!--[\s\S]*?-->|<!DOCTYPE[^>]*>/gi, " ");
+  if (file.endsWith(".css")) return text.replace(CSS_COMMENT, (_, kept) => kept ?? " ");
+  if (/\.(html|svg|plist)$/.test(file)) return text.replace(PAGE_COMMENT, (_, kept) => kept ?? " ");
   return text;
 }
 
@@ -150,17 +156,30 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
       names.push(name);
     }
   }
-  let inDependencies = false;
-  for (const line of cargoToml.split("\n")) {
-    const table = line.match(/^\s*\[(.+)\]\s*$/)?.[1];
-    if (table) {
-      inDependencies = /(^|\.)dependencies$/.test(table);
-      const single = table.match(/(?:^|\.)dependencies\.([\w-]+)$/)?.[1];
-      if (single) names.push(single);
-    } else if (inDependencies) {
-      const name = line.match(/^\s*([\w-]+)\s*(=|\.)/)?.[1];
+  /** Where a line stands: in the list of dependencies, in the table of one, or elsewhere. */
+  let place = "elsewhere";
+  for (const typed of cargoToml.split("\n")) {
+    const line = typed
+      .replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*$/g, (_, text) => text ?? "")
+      // A quoted name is the same as the name.
+      .replace(/["']([\w-]+)["'](?=\s*[\].=])/g, "$1")
+      .trim();
+    const table = line.match(/^\[+\s*(.*?)\s*\]+$/)?.[1];
+    if (table !== undefined) {
+      const found = table.match(/(?:^|\.)\s*dependencies(?:\s*\.\s*([\w-]+))?$/);
+      place = !found ? "elsewhere" : found[1] ? "one" : "list";
+      if (found?.[1]) names.push(found[1]);
+      if (found || /(^|\.)\s*(dev|build)-dependencies\b/.test(table)) continue;
+    } else if (place === "list") {
+      const name = line.match(/^([\w-]+)\s*[=.]/)?.[1];
       if (name) names.push(name);
     }
+    // What ships is the package behind a changed name.
+    const renamed = line.match(/\bpackage\s*=\s*["']([\w-]+)["']/)?.[1];
+    if (renamed && place !== "elsewhere") names.push(renamed);
+    // Better to stop than to miss something.
+    if (place === "elsewhere" && /^[^=]*(^|[^\w-])dependencies\b/.test(line))
+      throw new Error(`Cargo.toml: this line about dependencies is not understood: ${typed}`);
   }
   return [...new Set(names)];
 }

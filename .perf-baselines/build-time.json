@@ -1,7 +1,8 @@
 {
-  "buildMs": 4395,
-  "samplesMs": [4395, 6207, 2823],
+  "buildMs": 1866,
+  "minMs": 1607,
+  "samplesMs": [2094, 1866, 1607, 1695, 1875, 1809, 2149],
   "aggregation": "median",
-  "capturedAt": "2026-07-14T08:05:30.847Z",
+  "capturedAt": "2026-12-05T10:43:48.016Z",
   "command": "npm_execpath run build"
 }

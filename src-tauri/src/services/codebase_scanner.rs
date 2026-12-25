@@ -1,5 +1,5 @@
-use std::path::Path;
 use crate::errors::AppError;
+use std::path::Path;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CodeSymbol {
@@ -9,8 +9,18 @@ pub struct CodeSymbol {
 }
 
 const IGNORE_DIRS: &[&str] = &[
-    "node_modules", ".git", "dist", "build", "target", ".next",
-    "__pycache__", ".venv", "venv", ".tox", "coverage", ".nyc_output",
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".tox",
+    "coverage",
+    ".nyc_output",
 ];
 
 const SOURCE_EXTENSIONS: &[&str] = &[
@@ -22,7 +32,10 @@ const MAX_DEPTH: usize = 12;
 pub fn scan_codebase(root: &str, exclusions: &[String]) -> Result<Vec<CodeSymbol>, AppError> {
     let root_path = Path::new(root);
     if !root_path.exists() || !root_path.is_dir() {
-        return Err(AppError::InvalidInput(format!("Invalid codebase path: {}", root)));
+        return Err(AppError::InvalidInput(format!(
+            "Invalid codebase path: {}",
+            root
+        )));
     }
 
     let mut symbols = Vec::new();
@@ -62,7 +75,11 @@ fn walk_dir(
                     continue;
                 }
                 if let Ok(content) = std::fs::read_to_string(&path) {
-                    let rel_path = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().to_string();
+                    let rel_path = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .to_string();
                     extract_symbols(&content, &rel_path, ext, symbols);
                 }
             }
@@ -92,11 +109,19 @@ fn extract_js_ts_symbols(content: &str, file_path: &str, symbols: &mut Vec<CodeS
         }
         // function declarations
         for name in extract_all_after_keyword(trimmed, "function ") {
-            symbols.push(CodeSymbol { name, kind: "function".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "function".into(),
+                file_path: file_path.into(),
+            });
         }
         // class declarations
         for name in extract_all_after_keyword(trimmed, "class ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
         // const arrow functions: const foo = (...) =>
         if (trimmed.starts_with("export const ") || trimmed.starts_with("const "))
@@ -110,7 +135,11 @@ fn extract_js_ts_symbols(content: &str, file_path: &str, symbols: &mut Vec<CodeS
             if let Some(pos) = after_const.find(|c: char| !c.is_alphanumeric() && c != '_') {
                 let name = after_const[..pos].to_string();
                 if !name.is_empty() {
-                    symbols.push(CodeSymbol { name, kind: "function".into(), file_path: file_path.into() });
+                    symbols.push(CodeSymbol {
+                        name,
+                        kind: "function".into(),
+                        file_path: file_path.into(),
+                    });
                 }
             }
         }
@@ -126,10 +155,18 @@ fn extract_python_symbols(content: &str, file_path: &str, symbols: &mut Vec<Code
             } else {
                 "function"
             };
-            symbols.push(CodeSymbol { name, kind: kind.into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: kind.into(),
+                file_path: file_path.into(),
+            });
         }
         if let Some(name) = extract_after_keyword(trimmed, "class ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
     }
 }
@@ -138,13 +175,25 @@ fn extract_rust_symbols(content: &str, file_path: &str, symbols: &mut Vec<CodeSy
     for line in content.lines() {
         let trimmed = line.trim();
         if let Some(name) = extract_after_keyword(trimmed, "fn ") {
-            symbols.push(CodeSymbol { name, kind: "function".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "function".into(),
+                file_path: file_path.into(),
+            });
         }
         if let Some(name) = extract_after_keyword(trimmed, "struct ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
         if let Some(name) = extract_after_keyword(trimmed, "impl ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
     }
 }
@@ -156,11 +205,19 @@ fn extract_go_symbols(content: &str, file_path: &str, symbols: &mut Vec<CodeSymb
             continue;
         }
         if let Some(name) = extract_go_function_name(trimmed) {
-            symbols.push(CodeSymbol { name, kind: "function".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "function".into(),
+                file_path: file_path.into(),
+            });
         }
         for name in extract_all_after_keyword(trimmed, "type ") {
             if trimmed.contains(" struct") || trimmed.contains(" interface") {
-                symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+                symbols.push(CodeSymbol {
+                    name,
+                    kind: "class".into(),
+                    file_path: file_path.into(),
+                });
             }
         }
     }
@@ -173,14 +230,26 @@ fn extract_java_symbols(content: &str, file_path: &str, symbols: &mut Vec<CodeSy
             continue;
         }
         for name in extract_all_after_keyword(trimmed, "class ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
         for name in extract_all_after_keyword(trimmed, "interface ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
         if looks_like_java_method(trimmed) {
             if let Some(name) = extract_method_name_before_paren(trimmed) {
-                symbols.push(CodeSymbol { name, kind: "method".into(), file_path: file_path.into() });
+                symbols.push(CodeSymbol {
+                    name,
+                    kind: "method".into(),
+                    file_path: file_path.into(),
+                });
             }
         }
     }
@@ -190,7 +259,11 @@ fn extract_ruby_symbols(content: &str, file_path: &str, symbols: &mut Vec<CodeSy
     for line in content.lines() {
         let trimmed = line.trim();
         if let Some(name) = extract_after_keyword(trimmed, "class ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
         if let Some(rest) = trimmed.strip_prefix("def ") {
             let method = rest.trim_start();
@@ -198,7 +271,11 @@ fn extract_ruby_symbols(content: &str, file_path: &str, symbols: &mut Vec<CodeSy
             let name_part = name_part.split('(').next().unwrap_or("");
             let name = name_part.rsplit('.').next().unwrap_or("").to_string();
             if !name.is_empty() {
-                symbols.push(CodeSymbol { name, kind: "method".into(), file_path: file_path.into() });
+                symbols.push(CodeSymbol {
+                    name,
+                    kind: "method".into(),
+                    file_path: file_path.into(),
+                });
             }
         }
     }
@@ -211,14 +288,26 @@ fn extract_csharp_symbols(content: &str, file_path: &str, symbols: &mut Vec<Code
             continue;
         }
         for name in extract_all_after_keyword(trimmed, "class ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
         for name in extract_all_after_keyword(trimmed, "interface ") {
-            symbols.push(CodeSymbol { name, kind: "class".into(), file_path: file_path.into() });
+            symbols.push(CodeSymbol {
+                name,
+                kind: "class".into(),
+                file_path: file_path.into(),
+            });
         }
         if looks_like_csharp_method(trimmed) {
             if let Some(name) = extract_method_name_before_paren(trimmed) {
-                symbols.push(CodeSymbol { name, kind: "method".into(), file_path: file_path.into() });
+                symbols.push(CodeSymbol {
+                    name,
+                    kind: "method".into(),
+                    file_path: file_path.into(),
+                });
             }
         }
     }
@@ -259,14 +348,13 @@ fn extract_method_name_before_paren(line: &str) -> Option<String> {
 }
 
 fn extract_after_keyword(line: &str, keyword: &str) -> Option<String> {
-    if let Some(rest) = line.strip_prefix(keyword)
-        .or_else(|| {
-            // Also match "pub fn ", "async fn ", "export function ", etc.
-            let idx = line.find(keyword)?;
-            Some(&line[idx + keyword.len()..])
-        })
-    {
-        let name: String = rest.chars()
+    if let Some(rest) = line.strip_prefix(keyword).or_else(|| {
+        // Also match "pub fn ", "async fn ", "export function ", etc.
+        let idx = line.find(keyword)?;
+        Some(&line[idx + keyword.len()..])
+    }) {
+        let name: String = rest
+            .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_')
             .collect();
         if !name.is_empty() {
@@ -368,7 +456,9 @@ mod tests {
         let code = "class UserService { constructor(private db) {} getUserById(id) {} }";
         let mut symbols = Vec::new();
         extract_symbols(code, "test.ts", "ts", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "UserService"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "UserService"));
     }
 
     #[test]
@@ -393,7 +483,9 @@ mod tests {
         let code = "def calculate_total(items):\n    return sum(items)";
         let mut symbols = Vec::new();
         extract_symbols(code, "test.py", "py", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "function" && s.name == "calculate_total"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "function" && s.name == "calculate_total"));
     }
 
     #[test]
@@ -401,7 +493,9 @@ mod tests {
         let code = "class DataProcessor:\n    def process(self, data): pass";
         let mut symbols = Vec::new();
         extract_symbols(code, "test.py", "py", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "DataProcessor"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "DataProcessor"));
     }
 
     #[test]
@@ -418,8 +512,12 @@ mod tests {
         let code = "class User:\n    def get_name(self):\n        return self.name";
         let mut symbols = Vec::new();
         extract_symbols(code, "test.py", "py", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "User"));
-        assert!(symbols.iter().any(|s| s.kind == "method" && s.name == "get_name"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "User"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "method" && s.name == "get_name"));
     }
 
     // ============ Go Tests ============
@@ -428,7 +526,9 @@ mod tests {
         let code = "func GetUser(id string) (*User, error) { return nil, nil }";
         let mut symbols = Vec::new();
         extract_symbols(code, "main.go", "go", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "function" && s.name == "GetUser"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "function" && s.name == "GetUser"));
     }
 
     #[test]
@@ -436,7 +536,9 @@ mod tests {
         let code = "type User struct { ID string; Name string }";
         let mut symbols = Vec::new();
         extract_symbols(code, "models.go", "go", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "User"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "User"));
     }
 
     #[test]
@@ -444,7 +546,9 @@ mod tests {
         let code = "type Reader interface { Read(p []byte) (n int, err error) }";
         let mut symbols = Vec::new();
         extract_symbols(code, "io.go", "go", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "Reader"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "Reader"));
     }
 
     #[test]
@@ -462,7 +566,9 @@ mod tests {
         let code = "public class UserService { public User getUser(String id) { return null; } }";
         let mut symbols = Vec::new();
         extract_symbols(code, "UserService.java", "java", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "UserService"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "UserService"));
     }
 
     #[test]
@@ -470,7 +576,9 @@ mod tests {
         let code = "class Data { private String processRecord(String raw) { return raw.trim(); } }";
         let mut symbols = Vec::new();
         extract_symbols(code, "Data.java", "java", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "method" && s.name == "processRecord"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "method" && s.name == "processRecord"));
     }
 
     #[test]
@@ -478,7 +586,9 @@ mod tests {
         let code = "interface DataStore { User findUser(String id); }";
         let mut symbols = Vec::new();
         extract_symbols(code, "DataStore.java", "java", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "DataStore"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "DataStore"));
     }
 
     // ============ Ruby Tests ============
@@ -487,7 +597,9 @@ mod tests {
         let code = "def calculate_total(items)\n  items.sum\nend";
         let mut symbols = Vec::new();
         extract_symbols(code, "utils.rb", "rb", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "method" && s.name == "calculate_total"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "method" && s.name == "calculate_total"));
     }
 
     #[test]
@@ -495,7 +607,9 @@ mod tests {
         let code = "class UserService\n  def get_user(id)\n    @users[id]\n  end\nend";
         let mut symbols = Vec::new();
         extract_symbols(code, "user_service.rb", "rb", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "UserService"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "UserService"));
     }
 
     #[test]
@@ -503,8 +617,12 @@ mod tests {
         let code = "class Account\n  def self.build\n  end\nend";
         let mut symbols = Vec::new();
         extract_symbols(code, "account.rb", "rb", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "Account"));
-        assert!(symbols.iter().any(|s| s.kind == "method" && s.name == "build"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "Account"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "method" && s.name == "build"));
     }
 
     // ============ C# Tests ============
@@ -513,7 +631,9 @@ mod tests {
         let code = "public class UserService { public User GetUser(string id) { return null; } }";
         let mut symbols = Vec::new();
         extract_symbols(code, "UserService.cs", "cs", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "UserService"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "UserService"));
     }
 
     #[test]
@@ -521,7 +641,9 @@ mod tests {
         let code = "public void ProcessData(string input) { Console.WriteLine(input); }";
         let mut symbols = Vec::new();
         extract_symbols(code, "Service.cs", "cs", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "method" && s.name == "ProcessData"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "method" && s.name == "ProcessData"));
     }
 
     #[test]
@@ -529,7 +651,9 @@ mod tests {
         let code = "public interface IRepository { Task<User> GetAsync(int id); }";
         let mut symbols = Vec::new();
         extract_symbols(code, "IRepository.cs", "cs", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "IRepository"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "IRepository"));
     }
 
     // ============ Rust Tests ============
@@ -538,7 +662,9 @@ mod tests {
         let code = "pub fn calculate_total(items: &[f64]) -> f64 { items.iter().sum() }";
         let mut symbols = Vec::new();
         extract_symbols(code, "utils.rs", "rs", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "function" && s.name == "calculate_total"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "function" && s.name == "calculate_total"));
     }
 
     #[test]
@@ -546,7 +672,9 @@ mod tests {
         let code = "pub struct User { pub id: String, pub name: String }";
         let mut symbols = Vec::new();
         extract_symbols(code, "models.rs", "rs", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "User"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "User"));
     }
 
     #[test]
@@ -554,7 +682,9 @@ mod tests {
         let code = "impl User { pub fn new(id: String) -> Self { User { id } } }";
         let mut symbols = Vec::new();
         extract_symbols(code, "models.rs", "rs", &mut symbols);
-        assert!(symbols.iter().any(|s| s.kind == "class" && s.name == "User"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "User"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Documentation Reconciliation
 
-This reconciliation reflects the executable-evidence engine plus the real-repository dogfood slice. Code, schema migrations, fixtures, command boundaries, and UI types were read as the authority.
+This reconciliation reflects the executable-evidence engine and the desktop dogfood fixtures. Code, schema migrations, fixtures, command boundaries, and UI types were read as the authority.
 
 ## Current product contract
 
@@ -23,7 +23,7 @@ The supported high-confidence evidence slice is JavaScript/TypeScript and Python
 
 ## Verification authority
 
-`.codex/verify.commands` remains the repository-owned full gate. Focused Rust fixtures additionally cover assertion quality, existing-test discovery/linking, Jest/Vitest/PyTest/unittest execution, missing implementation/test evidence, failures, timeouts, stable identities, path containment, command-like filenames, unsupported language/runtime behavior, partial evidence, and deterministic output. An ignored opt-in dogfood test runs the full link → execute → report path against disposable copies of a real Vitest TypeScript repository and a real stdlib-unittest Python repository. Playwright covers browser-preview workflows, keyboard focus restoration, evidence expansion, responsive layouts, and serious/critical accessibility violations.
+`.codex/verify.commands` remains the repository-owned full gate. Focused Rust fixtures additionally cover assertion quality, existing-test discovery/linking, Jest/Vitest/PyTest/unittest execution, missing implementation/test evidence, failures, timeouts, stable identities, path containment, command-like filenames, unsupported language/runtime behavior, partial evidence, and deterministic output. The [opt-in desktop acceptance tests](README.md#verification) run discovery, linkage, execution and reporting on disposable copies of the checked-in Vitest and pytest fixtures. Playwright covers browser-preview workflows, keyboard focus restoration, evidence expansion, responsive layouts, and serious/critical accessibility violations.
 
 ## Remaining limits
 

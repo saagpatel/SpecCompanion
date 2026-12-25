@@ -211,30 +211,50 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires disposable copies of real TypeScript and Python repositories"]
-    fn real_repository_dogfood_vitest_and_unittest() {
-        let typescript = std::env::var("SPECCOMPANION_DOGFOOD_TYPESCRIPT")
-            .expect("TypeScript dogfood copy path");
-        let python =
-            std::env::var("SPECCOMPANION_DOGFOOD_PYTHON").expect("Python dogfood copy path");
-
+    #[ignore = "requires Vitest installed in the ts-vitest fixture"]
+    fn dogfood_fixture_vitest() {
         dogfood_repository(
-            Path::new(&typescript),
-            "The system shall simulate deployment boundaries",
-            "src/model.test.ts",
+            "ts-vitest",
+            "tests/seats.test.ts",
             "vitest",
-        );
-        dogfood_repository(
-            Path::new(&python),
-            "The system shall recover competing repository histories",
-            "tests/test_recovery.py",
-            "unittest",
+            "tests/seats.test.ts > overbooking leaves zero seats",
         );
     }
 
-    fn dogfood_repository(root: &Path, description: &str, test_path: &str, framework: &str) {
+    #[test]
+    #[ignore = "requires pytest and macOS sandbox-exec for Verified Python evidence"]
+    fn dogfood_fixture_pytest() {
+        dogfood_repository(
+            "py-pytest",
+            "tests/test_initials.py",
+            "pytest",
+            "tests/test_initials.py::test_initials_ignore_extra_spaces",
+        );
+    }
+
+    fn dogfood_repository(fixture_name: &str, test_path: &str, framework: &str, case_id: &str) {
         use crate::models::test::TestResult;
         use crate::services::{alignment, test_runner};
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/dogfood")
+            .join(fixture_name);
+        let fixture = Fixture {
+            root: std::env::temp_dir().join(format!("spec-dogfood-{}", Uuid::new_v4())),
+        };
+        let root = &fixture.root;
+        // Preserve the fixture-local Vitest installation and its relative symlinks.
+        assert!(std::process::Command::new("cp")
+            .arg("-R")
+            .arg(source)
+            .arg(root)
+            .status()
+            .expect("copy dogfood fixture")
+            .success());
+        let candidates = discover(&root.to_string_lossy(), &[]).expect("dogfood discovery");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, test_path);
+        assert_eq!(candidates[0].framework, framework);
 
         let db = Database::new(&root.join(".spec-companion-dogfood")).expect("dogfood db");
         let conn = db.conn.lock().expect("dogfood db lock");
@@ -246,32 +266,54 @@ mod tests {
             },
         )
         .expect("dogfood project");
-        let spec_content = format!("## Requirements\n- {description}\n");
-        let spec =
-            queries::create_spec(&conn, &project.id, "dogfood-requirements.md", &spec_content)
-                .expect("dogfood spec");
+        let spec_content = fs::read_to_string(root.join("requirements.md")).expect("fixture spec");
+        let spec = queries::create_spec(&conn, &project.id, "requirements.md", &spec_content)
+            .expect("dogfood spec");
         let requirements = spec_parser::parse_spec(&spec.id, &spec.content).expect("dogfood parse");
+        assert_eq!(requirements.len(), 1);
         queries::insert_requirements(&conn, &requirements).expect("dogfood requirements");
         let linked =
             link(&conn, &project.id, &requirements[0].id, test_path, &[]).expect("dogfood link");
         assert_eq!(linked.framework, framework);
 
-        let execution = match framework {
+        let execution = match linked.framework.as_str() {
             "vitest" => test_runner::run_vitest_test(
                 linked.file_path.as_deref().expect("vitest path"),
                 &root.to_string_lossy(),
             ),
-            "unittest" => test_runner::run_unittest_test(
-                linked.file_path.as_deref().expect("unittest path"),
-                &root.to_string_lossy(),
-            ),
+            "pytest" => {
+                let environment = std::env::var("SPECCOMPANION_DOGFOOD_PYTHON_ENV").expect(
+                    "set SPECCOMPANION_DOGFOOD_PYTHON_ENV to an absolute pytest-capable venv path outside the repository",
+                );
+                let project_root = root.to_string_lossy();
+                let attested = test_runner::attest_python_environment(&project_root, &environment)
+                    .expect("attest dogfood Python environment");
+                let run = |fingerprint: &str| {
+                    test_runner::run_pytest_test_with_attested_environment(
+                        linked.file_path.as_deref().expect("pytest path"),
+                        &project_root,
+                        Some(&attested.root),
+                        Some(fingerprint),
+                        Some("macos_isolated"),
+                    )
+                };
+                let rejected = run("stale fingerprint").expect("check saved runtime identity");
+                assert_eq!(rejected.status, "runtime_unavailable");
+                assert!(rejected.stderr.contains("drifted after approval"));
+                run(&attested.fingerprint)
+            }
             other => panic!("unsupported dogfood framework: {other}"),
         }
         .expect("bounded dogfood execution");
         assert_eq!(
             execution.status, "passed",
-            "{framework} dogfood stderr: {}",
-            execution.stderr
+            "{framework} dogfood output:\n{}\n{}",
+            execution.stdout, execution.stderr
+        );
+        assert!(
+            execution.stdout.contains(case_id) && execution.stdout.contains("1 passed"),
+            "{}",
+            execution.stdout
         );
         queries::insert_test_result(
             &conn,

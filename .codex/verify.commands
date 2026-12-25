@@ -1,6 +1,7 @@
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm git:guard:all
 pnpm ui:gate:static
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo test --manifest-path src-tauri/Cargo.toml
 pnpm ui:gate:regression
 pnpm build

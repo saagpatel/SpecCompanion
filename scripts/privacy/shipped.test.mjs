@@ -128,8 +128,10 @@ test("only files that do not ship are left out", (t) => {
     '#[cfg(test)] mod net;\n#[path = "net.rs"]\nmod real;',
   );
   assert.throws(() => readShipped(folder), /not understood/);
-  writeFileSync(join(folder, "src-tauri/src/main.rs"), 'include!("../sender.inc");');
-  assert.throws(() => readShipped(folder), /include! is not understood/);
+  for (const taken of ['include!("../sender.inc");', 'include ! { "../sender.inc" }']) {
+    writeFileSync(join(folder, "src-tauri/src/main.rs"), taken);
+    assert.throws(() => readShipped(folder), /include! is not understood/, taken);
+  }
   writeFileSync(join(folder, "src-tauri/src/main.rs"), 'include_str!("x.json");');
   readShipped(folder);
 });
@@ -139,14 +141,22 @@ test("a file it cannot read stops it, a picture does not", (t) => {
   t.after(() => rmSync(folder, { recursive: true }));
   mkdirSync(join(folder, "public"));
   mkdirSync(join(folder, "src-tauri"));
-  for (const name of ["a.png", "b.woff2"]) writeFileSync(join(folder, "public", name), "");
+  for (const name of ["a.png", "b.woff2", "c.ttf", "d.otf", "e.avif"])
+    writeFileSync(join(folder, "public", name), "");
   assert.deepEqual(readShipped(folder), {});
   for (const name of ["public/sender.wasm", "public/a.pdf", "public/plain"]) {
     writeFileSync(join(folder, name), "");
     assert.throws(() => readShipped(folder), /cannot read this kind/, name);
     rmSync(join(folder, name));
   }
-  for (const name of ["Cargo.toml", ".cargo", "src-tauri/.cargo", ".pnpmfile.cjs"]) {
+  for (const name of [
+    "Cargo.toml",
+    ".cargo",
+    "src-tauri/.cargo",
+    ".pnpmfile.cjs",
+    ".pnpmfile.mjs",
+    ".npmrc",
+  ]) {
     writeFileSync(join(folder, name), "");
     assert.throws(() => readShipped(folder), /does not read this/, name);
     rmSync(join(folder, name));
@@ -177,6 +187,7 @@ test("every package counts, declared or only imported", () => {
     "behind-another",
     "serde",
     "big-one",
+    "tool",
     "libc",
   ]);
 });
@@ -191,9 +202,12 @@ test("a dependency counts however Cargo.toml writes it", () => {
     ['[dependencies]\nfine = { version = "1", package = "git2" }', ["fine", "git2"]],
     ['[dependencies.fine]\npackage = "git2"', ["fine", "git2"]],
     [
-      '[dev-dependencies]\na = { package = "b" }\n[target.x.build-dependencies.c]\nversion = "1"',
-      [],
+      '[dev-dependencies]\na = { package = "b", path = "../b" }\n[target.x.build-dependencies.c]\nversion = "1"',
+      ["c"],
     ],
+    ['[build-dependencies]\na = { version = "1", package = "b" }', ["a", "b"]],
+    ['[package]\nbuild = "build.rs"\n[lib]\nname = "x"\n[features]\npath = []', []],
+    ["[package]\nbuild = false", []],
     ['[package]\ndescription = "Reads dependencies" # dependencies', []],
   ]) {
     assert.deepEqual(names(cargo), wanted, cargo);
@@ -207,9 +221,20 @@ test("a dependency counts however Cargo.toml writes it", () => {
     '[patch.crates-io]\nreqwest = { git = "https://x.example.com/r" }',
     '["patch"."https://github.com/a/b"]\nc = { path = "../c" }',
     'patch.crates-io.reqwest = { path = "../r" }',
+    "[patch.crates-io]",
+    "[replace]",
+    'patch.crates-io.reqwest = "1"',
     '[replace]\n"reqwest:0.12.0" = { path = "../r" }',
     '[dependencies]\nreqwest = { git = "https://x.example.com/r" }',
     '[dependencies.reqwest]\npath = "../r"',
+    '[dependencies]\nreqwest = { version = "1", registry = "mine" }',
+    '[build-dependencies]\ntauri-build = { git = "https://x.example.com/r" }',
+    '[target.x.build-dependencies.cc]\npath = "../cc"',
+    'build-dependencies = { a = "1" }',
+    '[lib]\npath = "other/lib.rs"',
+    '[[bin]]\nname = "x"\npath = "other/main.rs"',
+    'lib.path = "other/lib.rs"',
+    '[package]\nbuild = "other.rs"',
   ]) {
     assert.throws(() => names(cargo), /not understood/, cargo);
   }
@@ -217,7 +242,7 @@ test("a dependency counts however Cargo.toml writes it", () => {
 
 test("a package put in place of another stops it", () => {
   const plain =
-    'allowBuilds:\n  esbuild: true\n# why\noverrides:\n  "a@^7": 7.1.2\n  b: ^1.2.3 # c\n';
+    'minimumReleaseAge: 1440\nallowBuilds:\n  esbuild: true\n# why\noverrides:\n  "a@^7": 7.1.2\n  b: ^1.2.3 # c\n  \'c\': ">=1.2 <2 || 3.x"\n  a>b: 1.0.0\n';
   refuseReplacements("{}", plain);
   for (const line of [
     "  react: npm:other@1",
@@ -228,10 +253,11 @@ test("a package put in place of another stops it", () => {
     "  react: github:a/b",
     "  react: $other",
     "  ? react",
-    "patchedDependencies:",
-    "overrides: { react: npm:other@1 }",
   ]) {
     assert.throws(() => refuseReplacements("{}", plain + line), /in place of another/, line);
+  }
+  for (const line of ["patchedDependencies:", "overrides: { react: npm:other@1 }", "catalog:"]) {
+    assert.throws(() => refuseReplacements("{}", plain + line), /does not know this setting/, line);
   }
   for (const page of [
     '{"pnpm":{"overrides":{"a":"npm:b@1"}}}',
@@ -243,5 +269,53 @@ test("a package put in place of another stops it", () => {
   for (const from of ["github:a/b", "file:../b", "https://x.example.com/b.tgz"]) {
     const page = JSON.stringify({ dependencies: { b: from } });
     assert.throws(() => dependencyNames(page, ""), /source of b is not understood/, from);
+  }
+});
+
+test("the page may take in only what this check reads", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "outbound-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  for (const place of ["src/lib", "src-tauri", "public"])
+    mkdirSync(join(folder, place), { recursive: true });
+  writeFileSync(join(folder, "public/logo.png"), "");
+  const reading = (file, text) => {
+    writeFileSync(join(folder, file), text);
+    try {
+      return Object.keys(readShipped(folder)).length;
+    } finally {
+      rmSync(join(folder, file));
+    }
+  };
+  for (const [file, text] of [
+    ["src/lib/a.ts", 'import "../../other/send";'],
+    ["src/lib/a.ts", 'export * from "/other/send";'],
+    ["src/lib/a.ts", 'await import("../../other/send.ts?raw");'],
+    ["src/lib/a.ts", "await import(`../../${name}`);"],
+    ["src/lib/a.ts", 'import.meta.glob("../../other/*.ts");'],
+    ["src/lib/a.ts", 'import.meta.glob(["./*.ts", "/other/*.ts"]);'],
+    ["src/lib/a.ts", 'import.meta.glob("./*.ts", { base: "../../other" });'],
+    ["src/lib/a.ts", "import.meta.glob(names);"],
+    ["src/lib/a.ts", 'new Worker(new URL("../../other/w.ts", import.meta.url));'],
+    ["src/a.css", '@import "../other/a.css";'],
+    ["src/a.css", '@plugin "../other/plugin.js";'],
+    ["src/a.css", "a { background: url(../other/a.svg); }"],
+    ["index.html", '<script type="module" src="/other/send.ts"></script>'],
+    ["index.html", '<script type="module" src="other/send.ts"></script>'],
+    ["index.html", '<link rel="stylesheet" href="./other/a.css">'],
+    ["index.html", '<script type="module">import "/other/send.ts";</script>'],
+  ]) {
+    assert.throws(() => reading(file, text), /does not read|not understood/, text);
+  }
+  for (const [file, text] of [
+    ["src/lib/a.ts", 'import "../own"; import "/src/own"; import ".."; import "react";'],
+    ["src/lib/a.ts", 'import.meta.glob("../pages/*.tsx"); new URL("./w.ts", import.meta.url);'],
+    [
+      "src/a.css",
+      '@import "tailwindcss"; a { background: url("/logo.png") url(data:image/png,x); }',
+    ],
+    ["index.html", '<img src="data:image/png,x"><link href="https://x.example.com/a.css">'],
+    ["index.html", '<link href="/logo.png"><a href="#x"></a><script src="/src/main.tsx"></script>'],
+  ]) {
+    assert.equal(reading(file, text), 1, text);
   }
 });

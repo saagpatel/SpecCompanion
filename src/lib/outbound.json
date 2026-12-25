@@ -17,11 +17,22 @@
       "src-tauri/src/services/llm_generator.rs": 9
     },
     "programs": {
-      "src-tauri/src/services/test_runner.rs": 9
+      "src-tauri/src/services/test_runner.rs": 11
     },
     "links": {
       "src/components/layout/ErrorBoundary.tsx": 1,
-      "src/components/spec/SpecViewer.tsx": 1
+      "src/components/spec/SpecViewer.tsx": 1,
+      "src/pages/Reports.tsx": 4,
+      "src/pages/ResearchExchange.tsx": 1
+    },
+    "permissions": {
+      "src-tauri/capabilities/default.json": [
+        "core:default",
+        "opener:default",
+        "dialog:allow-open",
+        "dialog:allow-save",
+        "core:event:default"
+      ]
     },
     "senders": {
       "generate_test_with_llm": {
@@ -62,7 +73,7 @@
         "src/components/test/TestGenerationPanel.tsx": 2
       }
     },
-    "networkPackages": ["reqwest", "git2", "tokio", "tauri-plugin-opener"],
+    "networkPackages": ["reqwest", "git2", "tokio", "tauri-plugin-opener", "libc"],
     "offlinePackages": [
       "@tanstack/react-query",
       "@tauri-apps/api",
@@ -80,13 +91,13 @@
       "getrandom",
       "jsonschema",
       "keyring",
-      "libc",
       "pulldown-cmark",
       "rusqlite",
       "serde",
       "serde_json",
       "sha2",
       "tauri",
+      "tauri-build",
       "tauri-plugin-dialog",
       "thiserror",
       "uuid",

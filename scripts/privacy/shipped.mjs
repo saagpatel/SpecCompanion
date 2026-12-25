@@ -1,6 +1,6 @@
 // Reads the source that ends up in the app: without comments, without the tests in Rust files.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import ts from "typescript";
 
 const SHIPPED = [
@@ -13,7 +13,7 @@ const SHIPPED = [
 const SHIPPED_FILES = ["index.html", "src-tauri/build.rs", "src-tauri/Info.plist"];
 export const TAURI_CONFIG = /^(tauri(\.[\w-]+)?\.conf\.json5?|Tauri(\.[\w-]+)?\.toml)$/;
 const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json5?|html?|s?css|svg|plist|toml|txt|md)$/i;
-const PICTURE_OR_FONT = /\.(png|jpe?g|gif|webp|ico|icns|woff2?)$|\/\.DS_Store$/i;
+const PICTURE_OR_FONT = /\.(png|jpe?g|gif|webp|avif|ico|icns|woff2?|ttf|otf)$|\/\.DS_Store$/i;
 
 /** The files to read. It stops at a kind it does not know, rather than pass over it. */
 function walk(root, path) {
@@ -119,7 +119,14 @@ export function shippedCode(file, text) {
 }
 
 // Each of these could put other code in place of a package.
-const NOT_READ = ["Cargo.toml", ".cargo", "src-tauri/.cargo", ".pnpmfile.cjs", ".pnpmfile.mjs"];
+const NOT_READ = [
+  "Cargo.toml",
+  ".cargo",
+  "src-tauri/.cargo",
+  ".pnpmfile.cjs",
+  ".pnpmfile.mjs",
+  ".npmrc",
+];
 
 /** The shipped source without comments and tests, by path. */
 export function readShipped(root) {
@@ -136,9 +143,10 @@ export function readShipped(root) {
     // Then the name of a module no longer says which file it is.
     if (file.endsWith(".rs") && /#\s*!?\s*\[[^\]]*\bpath\s*=/.test(text))
       throw new Error(`${file}: a module with its own path is not understood`);
-    if (file.endsWith(".rs") && /\binclude!\s*[([{]/.test(text))
+    if (file.endsWith(".rs") && /\binclude\s*!\s*[([{]/.test(text))
       throw new Error(`${file}: code taken in with include! is not understood`);
   }
+  stayInside(root, files);
   // The compiler leaves out a module when every line that declares it is marked as a test,
   // in main.rs and in lib.rs.
   const onlyTests = new Map();
@@ -164,6 +172,9 @@ export function readShipped(root) {
 /** What a script imports, in every way that names it: import, export, import() and require(). */
 function importedBy(file, text) {
   const found = [];
+  const stop = (what) => {
+    throw new Error(`${file}: ${what} is not understood`);
+  };
   const visit = (node) => {
     const isCall =
       ts.isCallExpression(node) &&
@@ -173,14 +184,58 @@ function importedBy(file, text) {
       ? node.arguments[0]
       : (node.moduleSpecifier ?? node.moduleReference?.expression ?? node.argument?.literal);
     if (from && ts.isStringLiteralLike(from)) found.push(from.text);
+    else if (isCall && from) stop("an import that is put together");
+    // Vite takes in what these name.
+    const named =
+      ts.isCallExpression(node) && /^import\.meta\.glob\w*$/.test(node.expression.getText())
+        ? "import.meta.glob"
+        : ts.isNewExpression(node) && node.arguments?.[1]?.getText() === "import.meta.url"
+          ? "new URL"
+          : undefined;
+    if (named) {
+      const [first, options] = node.arguments;
+      const parts = ts.isArrayLiteralExpression(first) ? first.elements : [first];
+      if (!parts.every(ts.isStringLiteralLike)) stop(`${named} with something put together`);
+      if (named !== "new URL" && /\bbase\b/.test(options?.getText() ?? "")) stop("a base in glob");
+      for (const { text: part } of parts) found.push(part.replace(/^!/, ""));
+    }
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
   return found;
 }
 
+/** Stops at a file of the page that takes in something from a folder this check does not read. */
+function stayInside(root, files) {
+  for (const [file, text] of Object.entries(files)) {
+    const isPage = file === "index.html";
+    if (!isPage && !file.startsWith("src/")) continue;
+    const named = /\.[cm]?[jt]sx?$/i.test(file)
+      ? importedBy(file, text)
+      : [
+          ...text.matchAll(/@(?:import|plugin|config|reference|use|forward)\s+["']([^"']+)/g),
+          ...text.matchAll(/\burl\(\s*["']?([^"')\s]+)/g),
+          ...text.matchAll(/\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/g),
+        ].map(([, name]) => name);
+    // A script written into the page is taken in as well.
+    for (const [, script] of isPage ? text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script/gi) : [])
+      named.push(...importedBy("inline.js", script).filter((name) => /^[./]/.test(name)));
+    for (const name of named) {
+      const path = name.replace(/[?#].*$/, "");
+      // A package, or an address, which has a check of its own.
+      if (!(isPage || /^[./]/.test(path)) || /^\/\/|^[a-z][\w+.-]*:/i.test(path) || !path) continue;
+      const place = path.startsWith("/")
+        ? posix.normalize(path.slice(1))
+        : posix.join(posix.dirname(file), path);
+      if (`${place}/`.startsWith("src/")) continue;
+      if (path.startsWith("/") && existsSync(join(root, "public", place))) continue;
+      throw new Error(`${file} takes in ${name}, which this check does not read`);
+    }
+  }
+}
+
 /** A version, not an address, a folder or another package. */
-const PLAIN_VERSION = /^[\^~<>=]*\s*\d[\w.+-]*$/;
+const PLAIN_VERSION = /^[\w^~<>=.+*| -]+$/;
 
 /** Direct dependencies that ship: declared ones, and any other the page imports. */
 export function dependencyNames(packageJson, cargoToml, files = {}) {
@@ -201,7 +256,8 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
       if (name) names.push(name);
     }
   }
-  /** Where a line stands: in the list of dependencies, in the table of one, or elsewhere. */
+  /** Where a line stands: in the list of dependencies, in the table of one, in a table that does
+   * not ship, or elsewhere. What runs while the app is built counts like what ships. */
   let place = "elsewhere";
   for (const typed of cargoToml.split("\n")) {
     const line = typed
@@ -213,28 +269,33 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
     if (/^(patch|replace)\b/.test(table ?? line))
       throw new Error(`Cargo.toml: a package put in place of another is not understood: ${typed}`);
     if (table !== undefined) {
-      const found = table.match(/(?:^|\.)\s*dependencies(?:\s*\.\s*([\w-]+))?$/);
-      place = !found ? "elsewhere" : found[1] ? "one" : "list";
+      const found = table.match(/(?:^|\.)\s*(?:build-)?dependencies(?:\s*\.\s*([\w-]+))?$/);
+      const aside = /(^|\.)\s*dev-dependencies\b|^(features|lints|profile)\b/.test(table);
+      place = found ? (found[1] ? "one" : "list") : aside ? "aside" : "elsewhere";
       if (found?.[1]) names.push(found[1]);
-      if (found || /(^|\.)\s*(dev|build)-dependencies\b/.test(table)) continue;
+      if (found || aside) continue;
     } else if (place === "list") {
       const name = line.match(/^([\w-]+)\s*[=.]/)?.[1];
       if (name) names.push(name);
     }
     // What ships is the package behind a changed name.
     const renamed = line.match(/\bpackage\s*=\s*["']([\w-]+)["']/)?.[1];
+    if (place === "aside") continue;
     if (renamed && place !== "elsewhere") names.push(renamed);
-    if (place !== "elsewhere" && /(^|[^\w-])(git|path|registry)\s*=/.test(line))
-      throw new Error(`Cargo.toml: the source of a package is not understood: ${typed}`);
+    const keys = line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
+    if (/(^|[^\w-])(git|path|registry|registry-index)\s*=/.test(keys))
+      throw new Error(`Cargo.toml: code from another place is not understood: ${typed}`);
+    if (/(^|[^\w-])build\s*=/.test(keys) && !/^build\s*=\s*("build\.rs"|false)$/.test(line))
+      throw new Error(`Cargo.toml: another build script is not understood: ${typed}`);
     // Better to stop than to miss something.
-    if (
-      place === "elsewhere" &&
-      /(^|[^\w-])dependencies\b/.test(line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, ""))
-    )
+    if (place === "elsewhere" && /(^|[^\w-])(build-)?dependencies\b/.test(keys))
       throw new Error(`Cargo.toml: this line about dependencies is not understood: ${typed}`);
   }
   return [...new Set(names)];
 }
+
+// Settings of pnpm that do not change which code a package holds.
+const HARMLESS = /^(allowBuilds|(only|ignored)BuiltDependencies|minimumReleaseAge\w*):/;
 
 /** Stops where pnpm is told to take other code than the name of a package says. */
 export function refuseReplacements(packageJson, workspace) {
@@ -248,9 +309,12 @@ export function refuseReplacements(packageJson, workspace) {
     if (/^\s*(#|$)/.test(line)) continue;
     if (/^\S/.test(line)) {
       part = line.trim();
-      if (part !== "overrides:" && part !== "allowBuilds:") stop("pnpm-workspace.yaml", part);
+      if (part !== "overrides:" && !HARMLESS.test(part))
+        throw new Error(`pnpm-workspace.yaml: this check does not know this setting: ${part}`);
     } else if (part === "overrides:") {
-      const version = line.match(/^\s+(?:"[^"]+"|[\w.-]+):\s+"?([^"#]+?)"?\s*(?:#.*)?$/)?.[1];
+      const version = line.match(
+        /^\s+(?:"[^"]+"|'[^']+'|[\w.>-]+):\s+["']?([^"'#]+?)["']?\s*(?:#.*)?$/,
+      )?.[1];
       if (!PLAIN_VERSION.test(version ?? "")) stop("pnpm-workspace.yaml", line.trim());
     }
   }

@@ -164,7 +164,18 @@ mod tests {
             source_line_start: 1,
             source_line_end: 2,
         };
-        let prompt = r#"Generate a test for the following requirement. Output ONLY the test code, no explanations.
+        for (framework, named) in [
+            (
+                "jest",
+                "Jest (JavaScript/TypeScript testing framework). Use describe/it/expect syntax.",
+            ),
+            (
+                "pytest",
+                "pytest (Python testing framework). Use class/def test_ patterns with assert statements.",
+            ),
+        ] {
+            let prompt = format!(
+                r#"Generate a test for the following requirement. Output ONLY the test code, no explanations.
 
 Requirement: DESCRIPTION
 Requirement-ID: ID
@@ -172,23 +183,26 @@ Section: SECTION
 Type: TYPE
 Priority: PRIORITY
 
-Test framework: pytest (Python testing framework). Use class/def test_ patterns with assert statements.
+Test framework: {named}
 
 Generate a comprehensive test that:
 1. Has clear arrange/act/assert structure
 2. Includes meaningful assertions (not just placeholders)
 3. Has an exact traceability comment `Requirement-ID: ID`
 4. Covers the main happy path and at least one edge case
-5. Uses realistic mock data where needed"#;
+5. Uses realistic mock data where needed"#
+            );
 
-        assert_eq!(
-            serde_json::to_value(claude_request(&requirement, "pytest")).unwrap(),
-            serde_json::json!({
-                "model": "claude-sonnet-4-6",
-                "max_tokens": 2048,
-                "messages": [{ "role": "user", "content": prompt }],
-            })
-        );
+            assert_eq!(
+                serde_json::to_value(claude_request(&requirement, framework)).unwrap(),
+                serde_json::json!({
+                    "model": "claude-sonnet-4-6",
+                    "max_tokens": 2048,
+                    "messages": [{ "role": "user", "content": prompt }],
+                }),
+                "{framework}"
+            );
+        }
     }
 
     #[tokio::test]

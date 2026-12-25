@@ -3,8 +3,8 @@
 // asks for something to be sent, in a place the record does not list. What is
 // sent and when is for a person to write, and for a person to read.
 //
-// It looks for the patterns it knows, in text. It does not look inside packages,
-// and code written to fool it can fool it.
+// It looks for the patterns it knows, in text, in the folders shipped.mjs reads.
+// It does not look inside packages, and code written to fool it can fool it.
 import { TAURI_CONFIG } from "./shipped.mjs";
 
 const LOADS_TEST =
@@ -13,7 +13,7 @@ const LOOPBACK = /^((ipc\.)?localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 const NAMESPACE = /^https?:\/\/www\.w3\.org\/(1999|2000)\/[\w/]+$/;
 const ADDRESSES = [
   /\b(?:https?|wss?|ftp):\/\/([^\s"'`<>\\)]*)/gi,
-  /["'`]\/\/([\w-]+\.[^\s"'`<>\\)]*)/g,
+  /["'`(=]\/\/([\w-]+\.[^\s"'`<>\\)]*)/g,
   /["'`]((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|ai|app|co|cloud|xyz|me|us|uk|eu|de|fr|tech|site|online))(?=["'`/:])/gi,
   /["'`](\d{1,3}(?:\.\d{1,3}){3})(?=["'`/:])/g,
 ];
@@ -25,36 +25,43 @@ const PAGE_SOURCES = new Set(
 // These do not fall back to default-src, so they must be written out.
 const PAGE_RULES = ["default-src", "form-action", "base-uri"];
 
+const RUST = /\.rs$/;
+const PAGE = /\.([cm]?[jt]sx?|html?|svg)$/i;
+/** Each pattern counts in every file, or in the kind of file named beside it. */
 export const WAYS_OUT = {
   networkCalls: [
     /\breqwest\b/g,
-    // The app's own client(), wherever it is taken, and any other. Not a property or a path.
-    /\bclient\b(?!["']|=\{)/g,
+    // The app's own client(), wherever it is taken, and any other.
+    [/\bclient\b/g, RUST],
     /\bClient(Builder)?::/g,
     /\.send\s*\(\s*\)/g,
     /\b(ureq|hyper|isahc|surf|tungstenite|tokio_tungstenite)::/g,
-    /\b(Tcp(Stream|Listener|Socket)|UdpSocket|ToSocketAddrs|lookup_host)\b/g,
+    /\b(Tcp(Stream|Listener|Socket)|Unix(Stream|Listener|Datagram)|UdpSocket|ToSocketAddrs|lookup_host)\b/g,
     /\b(RemoteCallbacks|(Fetch|Push)Options|RepoBuilder|find_remote|remote_anonymous)\b/g,
     /\.remote\w*\s*\(|\bRemote::|\bcreate_detached\w*/g,
     /\bRepository::clone\w*|\b(find_)?submodules?\s*\(|\.clone_recurse\b/g,
-    /(?<![\w.]|\bfn |\bfunction )(window\.|globalThis\.|self\.)?fetch(\(|\?\.)|\{\s*fetch\s*[,}]/g,
+    /(?<![\w.]|\bfn |\bfunction )fetch(\(|\?\.)|\{\s*fetch\s*[,}]|=\s*fetch\s*[;,\n]/g,
+    /\b(window|globalThis|self)\s*(\??\.\s*fetch\b|(\?\.)?\[\s*["'`]fetch)/g,
     /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
     /\baxios\b/g,
     /@tauri-apps\/plugin-(http|websocket|upload)\b/g,
   ],
   programs: [
     // Every mention, so another name for it does not hide it.
-    /\bCommand\b/g,
+    [/\bCommand\b/g, RUST],
+    // The system itself can open a connection or start a program.
+    [/\blibc\b|\bextern\s*["{]/g, RUST],
     /\bsidecar\b/g,
     /\b(ShellExt|tauri_plugin_shell)\b|\.shell\s*\(\s*\)|plugin:shell|@tauri-apps\/plugin-shell/g,
   ],
   links: [
     /\bwindow\s*\.\s*open\b/g,
-    /\blocation\s*\.\s*(assign|replace|href)\b|\bwindow\.location\s*=(?!=)/g,
+    /\blocation\s*\.\s*(assign|replace|href)\b|(?<!\blocation\s*)\.\s*href\s*=(?![=>])/g,
+    [/(?<!\b(const|let|var)\s+)\blocation\s*=(?![=>{])/g, PAGE],
     /\bhref=\{(?!["`]#)/g,
     /\b(OpenerExt|open_url|open_path|openUrl|openPath)\b|\.opener\s*\(\s*\)|plugin:opener|@tauri-apps\/plugin-opener/g,
     /<webview\b|http-equiv(?!="x-dns-prefetch-control" content="off")/gi,
-    /\bWebviewWindowBuilder\b|\bnew WebviewWindow\b|\bWebviewUrl::External\b|\.navigate\s*\(/g,
+    /\bWebviewWindowBuilder\b|\bnew Webview(Window)?\b|\bWebviewUrl::External\b|\.navigate\s*\(/g,
   ],
 };
 
@@ -122,10 +129,44 @@ const ONLY_ASKS = "(?!\\s*\\.\\s*(?:is(?:Pending|Idle|Error|Success)|error|data|
 
 const count = (text, pattern) => [...text.matchAll(pattern)].length;
 
+export function countIn(file, text, pattern) {
+  const [find, only] = Array.isArray(pattern) ? pattern : [pattern];
+  return only && !only.test(file) ? 0 : count(text, find);
+}
+
+/** What the page may ask of the app, compared word for word. */
+function permissionProblems(files, listed) {
+  const problems = [];
+  for (const [file, text] of Object.entries(files)) {
+    if (/^src-tauri\/tauri[^/]*\.json$/.test(file)) {
+      const inside = JSON.parse(text).app?.security?.capabilities ?? [];
+      if (inside.some((one) => typeof one !== "string"))
+        problems.push(`${file} gives permissions of its own. Put them in src-tauri/capabilities`);
+    }
+    if (!file.startsWith("src-tauri/capabilities/")) continue;
+    if (!file.endsWith(".json")) {
+      problems.push(`${file} is in a format this check cannot read`);
+      continue;
+    }
+    const read = JSON.parse(text);
+    const all = [read.capabilities ?? read].flat();
+    const given = all.flatMap(({ permissions = [], remote }) =>
+      [...permissions, ...(remote ? [{ remote }] : [])].map((one) =>
+        typeof one === "string" ? one : JSON.stringify(one),
+      ),
+    );
+    if (given.join() !== (listed[file] ?? []).join())
+      problems.push(
+        `${file} permits ${given.join(", ")}; the record says ${listed[file] ?? "nothing"}`,
+      );
+  }
+  return problems;
+}
+
 /** One plain sentence for each place that does not match the record. */
 export function findUndeclared({ outbound, files, dependencies }) {
   const { audit } = outbound;
-  const problems = policyProblems(files);
+  const problems = [...policyProblems(files), ...permissionProblems(files, audit.permissions)];
   const hosts = new Set(outbound.destinations.map((d) => d.host.toLowerCase()));
   const source = Object.entries(files).filter(([file]) => file !== "src/lib/outbound.json");
   const seen = new Set();
@@ -135,7 +176,7 @@ export function findUndeclared({ outbound, files, dependencies }) {
       problems.push(`${file} loads a test file, which this check does not read`);
 
     for (const [shown, rest] of ADDRESSES.flatMap((pattern) => [...text.matchAll(pattern)])) {
-      const plain = shown.replace(/^["'`]/, "");
+      const plain = shown.replace(/^["'`(=]/, "");
       if (audit.notContacted.includes(plain) || NAMESPACE.test(plain)) continue;
       const host = rest
         .replace(/^[^/@]*@/, "")
@@ -150,7 +191,7 @@ export function findUndeclared({ outbound, files, dependencies }) {
     }
 
     for (const [kind, patterns] of Object.entries(WAYS_OUT)) {
-      const found = patterns.reduce((n, pattern) => n + count(text, pattern), 0);
+      const found = patterns.reduce((n, pattern) => n + countIn(file, text, pattern), 0);
       const listed = audit[kind][file] ?? 0;
       if (found !== listed)
         problems.push(`${file}: ${found} in "${kind}", the record says ${listed}`);
@@ -158,11 +199,12 @@ export function findUndeclared({ outbound, files, dependencies }) {
 
     // A request goes to exactly the address on record, not to one that can be configured.
     const sends = /\breqwest\b|\bclient\s*\(|\.send\s*\(\s*\)/.test(text);
-    const requests = [
-      ...text.matchAll(/\.(?:get|post|put|patch|delete|head|request|execute)\s*\(/g),
-    ]
+    const requests = [...text.matchAll(/\.(get|post|put|patch|delete|head|request|execute)\s*\(/g)]
       .filter(() => sends)
-      .map((m) => argument(text, m.index + m[0].length));
+      .map((m) => [m[1], argument(text, m.index + m[0].length)])
+      // .get("name") reads something out of a list or a map.
+      .filter(([verb, to]) => !(/^(get|delete|head)$/.test(verb) && /^"[\w-]*"$/.test(to)))
+      .map(([, to]) => to);
     const listed = audit.requests[file] ?? [];
     if (requests.join() !== listed.join()) {
       problems.push(
@@ -206,6 +248,7 @@ export function findUndeclared({ outbound, files, dependencies }) {
   const lists = [
     ...Object.keys(WAYS_OUT).map((kind) => audit[kind]),
     audit.requests,
+    audit.permissions,
     ...Object.values(audit.senders),
   ];
   for (const file of new Set(lists.flatMap(Object.keys))) {

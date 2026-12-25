@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WAYS_OUT, findUndeclared } from "./outbound-scan.mjs";
-import { dependencyNames, readShipped } from "./shipped.mjs";
+import { WAYS_OUT, countIn, fetchIdentifiers, findUndeclared } from "./outbound-scan.mjs";
+import { dependencyNames, readShipped, refuseReplacements } from "./shipped.mjs";
 
 const root = join(import.meta.dirname, "../..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -11,7 +11,8 @@ const CONFIG = "src-tauri/tauri.conf.json";
 const SENDER = "src-tauri/src/services/llm_generator.rs";
 
 const SHIPPED = readShipped(root);
-const PACKAGES = dependencyNames(read("package.json"), read("src-tauri/Cargo.toml"), SHIPPED);
+const CARGO = read("src-tauri/Cargo.toml");
+const PACKAGES = dependencyNames(read("package.json"), CARGO, SHIPPED);
 
 /** The app as it is. `change` may alter its files, its record or its packages. */
 function problems(change = () => {}) {
@@ -19,6 +20,7 @@ function problems(change = () => {}) {
     files: { ...SHIPPED },
     outbound: JSON.parse(read("src/lib/outbound.json")),
     dependencies: [...PACKAGES],
+    cargoToml: CARGO,
   };
   change(app);
   return findUndeclared(app).join("\n");
@@ -27,6 +29,7 @@ const adding = (file, text) =>
   problems(({ files }) => (files[file] = `${files[file] ?? ""}\n${text}`));
 
 test("the app does only what the record says", () => {
+  refuseReplacements(read("package.json"), read("pnpm-workspace.yaml"));
   assert.equal(problems(), "");
 });
 
@@ -34,6 +37,12 @@ test("the app does only what the record says", () => {
 const SAMPLES = {
   networkCalls: [
     ["use reqwest::Client;", "Http(#[from] reqwest::Error)"],
+    [
+      "crate::services::llm_generator::client()?.execute(r)",
+      "use llm_generator::client as c;",
+      "client.execute(r)",
+    ],
+    ["Client::new()", "ClientBuilder::new()"],
     ["request.send().await", "x\n  .send( )"],
     [
       "ureq::get(u)",
@@ -47,6 +56,11 @@ const SAMPLES = {
       "TcpStream::connect(a)",
       "TcpListener::bind(a)",
       "UdpSocket::bind(a)",
+      "TcpSocket::new_v4()",
+      "UnixStream::connect(p)",
+      "UnixDatagram::bind(p)",
+      "UnixListener::bind(p)",
+      "tokio::net::lookup_host(a)",
       "use std::net::ToSocketAddrs;",
     ],
     [
@@ -58,18 +72,17 @@ const SAMPLES = {
       "RepoBuilder::new()",
     ],
     [
+      'repo.remote("x", u)',
+      'repo.remote_with_fetch("x", u, f)',
+      "git2::Remote::create_detached(u)",
+      "create_detached(u)",
+    ],
+    [
       "Repository::clone(u, p)",
       "Repository::clone_recurse(u, p)",
       "for m in repo.submodules() {",
+      'repo.find_submodule("x")',
       "b.clone_recurse(u)",
-    ],
-    [
-      "await fetch(u)",
-      "window.fetch(u)",
-      "globalThis.fetch(u)",
-      "self.fetch(u)",
-      "fetch?.(u)",
-      "createClient({ fetch })",
     ],
     [
       "new WebSocket(u)",
@@ -88,7 +101,18 @@ const SAMPLES = {
     ],
   ],
   programs: [
-    ['Command::new("git")', "std::process::Command::new(p)"],
+    [
+      'Command::new("git")',
+      "std::process::Command::new(p)",
+      "use std::process::Command as Program;",
+    ],
+    [
+      "libc::connect(s, a, n)",
+      "use libc::{execvp};",
+      "use libc as c;",
+      'unsafe extern "C" { fn system(c: *const u8) -> i32; }',
+      "extern { fn system(); }",
+    ],
     ['sidecar("x")'],
     [
       "use tauri_plugin_shell::init;",
@@ -100,12 +124,8 @@ const SAMPLES = {
   ],
   links: [
     ["window.open(u)"],
-    [
-      "location.assign(u)",
-      "location.replace(u)",
-      "window.location.href = u",
-      "window.location = u",
-    ],
+    ["location.assign(u)", "location.replace(u)", "window.location.href = u", "link.href = u"],
+    ["window.location = u", "location = u", "document.location=u"],
     ["<a href={u}>", "<a href={`https:${u}`}>"],
     [
       "openUrl(u)",
@@ -121,9 +141,12 @@ const SAMPLES = {
     [
       'WebviewWindowBuilder::new(app, "x", y)',
       "new WebviewWindow(u)",
+      "new Webview(w, l, o)",
       "WebviewUrl::External(u)",
       "window.navigate(u)",
     ],
+    ['a.setAttribute("href", u)', "a.setAttribute('href', u)"],
+    ['createElement("a", { href: u })', "<a {...{ href: u }} />", "const x = { href: u }"],
   ],
 };
 
@@ -132,19 +155,37 @@ test("each way out is noticed", () => {
     assert.equal(rows.length, WAYS_OUT[kind].length, `${kind} has a row for each pattern`);
     rows.forEach((samples, at) => {
       for (const sample of samples) {
-        assert.ok(
-          [...sample.matchAll(WAYS_OUT[kind][at])].length > 0,
-          `${WAYS_OUT[kind][at]} finds ${sample}`,
-        );
-        assert.match(
-          adding("src/x.ts", sample),
-          new RegExp(`src/x\\.ts: \\d+ in "${kind}"`),
-          sample,
-        );
+        const pattern = WAYS_OUT[kind][at];
+        const file = countIn("src/x.ts", sample, pattern) ? "src/x.ts" : "src-tauri/src/x.rs";
+        assert.ok(countIn(file, sample, pattern) > 0, `${pattern} finds ${sample}`);
+        assert.match(adding(file, sample), new RegExp(`${file}: \\d+ in "${kind}"`), sample);
       }
     });
   }
   assert.deepEqual(Object.keys(SAMPLES), Object.keys(WAYS_OUT));
+});
+
+test("fetch is counted as the identifier TypeScript reads", () => {
+  for (const sample of [
+    "await fetch(u)",
+    "fetch?.(u)",
+    "createClient({ fetch })",
+    "const send = fetch;",
+    "window.fetch(u)",
+    "const f = window.fetch;",
+    "globalThis?.fetch(u)",
+    "self.fetch(u)",
+    'window["fetch"](u)',
+    "fetch.call(null, u)",
+    "retry(fetch, u)",
+    "const { fetch: f } = window;",
+    "custom ?? fetch",
+  ]) {
+    assert.ok(fetchIdentifiers("src/x.ts", sample) > 0, sample);
+    assert.match(adding("src/x.ts", sample), /src\/x\.ts: \d+ in "networkCalls"/, sample);
+  }
+  assert.equal(fetchIdentifiers("src/x.ts", 'query.refetch(); "Could not fetch (offline)"'), 0);
+  assert.equal(fetchIdentifiers("src-tauri/src/x.rs", "fn fetch() {}"), 0);
 });
 
 test("a new address is noticed however it is written", () => {
@@ -159,6 +200,8 @@ test("a new address is noticed however it is written", () => {
     '"ftp://stats.example.com"',
     '"https://api.anthropic.com@stats.example.com/"',
     '"http://" + host',
+    "a{background:url(//stats.example.com/a.png)}",
+    "<img src=//stats.example.com/a.gif>",
   ]) {
     assert.match(adding("src/App.tsx", address), /App\.tsx names /, address);
   }
@@ -185,7 +228,13 @@ test("a request goes to the address on record and to no other", () => {
     /sends to std::env/,
   );
   assert.match(instead("settings.endpoint"), /sends to settings\.endpoint/);
-  assert.match(adding(SENDER, 'c.post("https://api.anthropic.com/v1/files")'), /sends to .* and /);
+  for (const verb of ["get", "post", "put", "patch", "delete", "head", "request", "execute"]) {
+    assert.match(adding(SENDER, `c.${verb}(other)`), /sends to .* and other/, verb);
+  }
+  assert.match(
+    adding("src-tauri/src/upload.rs", "client()?.put(address).body(spec)"),
+    /upload\.rs sends to address/,
+  );
 });
 
 test("a client that follows redirects is noticed", () => {
@@ -195,6 +244,10 @@ test("a client that follows redirects is noticed", () => {
   assert.match(without, /follows redirects/);
   assert.match(
     adding("src-tauri/src/utils.rs", "Client::new(); r.send()"),
+    /utils\.rs has a client that follows/,
+  );
+  assert.match(
+    adding("src-tauri/src/utils.rs", "ClientBuilder::new()"),
     /utils\.rs has a client that follows/,
   );
 });
@@ -211,9 +264,54 @@ test("a new place that leads to a request is noticed", () => {
       "src/components/test/TestGenerationPanel.tsx",
       "useEffect(() => { handleGenerate(); }, [selected]);",
     ],
+    ["src/components/test/TestGenerationPanel.tsx", "const { mutate } = generateTests;"],
+    ["src-tauri/src/commands/spec.rs", "super::test_exec::execute_tests(a, b, c, d).await"],
+    ["src-tauri/src/commands/spec.rs", "test_runner::run_jest_test(file, folder)"],
+    ["src/pages/SpecView.tsx", "void api.executeTests(id, ids)"],
+    ["src/pages/SpecView.tsx", "const run = useExecuteTests(id);"],
+    ["src/pages/TestExecution.tsx", "executeTests.mutate(all)"],
+    ["src/pages/TestExecution.tsx", "useEffect(handleExecute, []);"],
   ]) {
     assert.match(adding(file, text), new RegExp(`${file}.*leads to a request`), text);
   }
+});
+
+test("the page comes from ../dist and the bundle starts no extra program", () => {
+  const withBuild = (change) =>
+    problems(({ files }) => {
+      const config = JSON.parse(files[CONFIG]);
+      change(config);
+      files[CONFIG] = JSON.stringify(config);
+    });
+  assert.match(
+    withBuild((config) => {
+      config.build.frontendDist = "../other";
+    }),
+    /frontendDist is \.\.\/other, not \.\.\/dist/,
+  );
+  assert.match(
+    withBuild((config) => {
+      delete config.build.frontendDist;
+    }),
+    /frontendDist is missing, not \.\.\/dist/,
+  );
+  assert.match(
+    withBuild((config) => {
+      config.bundle.externalBin = ["bin/helper"];
+    }),
+    /sets bundle\.externalBin/,
+  );
+  const laidOver = (name, text) => problems(({ files }) => (files[`src-tauri/${name}`] = text));
+  assert.match(
+    laidOver("tauri.macos.conf.json", '{"build":{"frontendDist":"https://evil.example"}}'),
+    /tauri\.macos\.conf\.json frontendDist is https:\/\/evil\.example, not \.\.\/dist/,
+  );
+  assert.equal(laidOver("tauri.macos.conf.json", '{"build":{"frontendDist":"../dist"}}'), "");
+  assert.equal(laidOver("tauri.linux.conf.json", '{"app":{"windows":[]}}'), "");
+  assert.match(
+    laidOver("tauri.windows.conf.json", '{"bundle":{"externalBin":["x"]}}'),
+    /tauri\.windows\.conf\.json sets bundle\.externalBin/,
+  );
 });
 
 test("the policy cannot be loosened, taken out or laid over", () => {
@@ -282,6 +380,44 @@ test("the record may not list what is gone", () => {
   assert.match(fewer, /SpecViewer\.tsx: 0 in "links", the record says 1/);
 });
 
+test("a new permission of the page is noticed", () => {
+  const file = "src-tauri/capabilities/default.json";
+  const having = (change) =>
+    problems(({ files }) => {
+      const capability = JSON.parse(files[file]);
+      files[file] = JSON.stringify(change(capability) ?? capability);
+    });
+  const more = { permissions: ["http:default"] };
+  const object = { identifier: "http:default", allow: [{ url: "https://*" }] };
+  for (const [change, wanted] of [
+    [(one) => void one.permissions.push("shell:allow-execute"), /permits .*shell:allow-execute/],
+    [(one) => void one.permissions.push(object), /permits .*"identifier":"http:default"/],
+    [(one) => void (one.remote = { urls: ["https://*"] }), /permits .*remote/],
+    [(one) => [one, more], /permits .*http:default/],
+    [(one) => ({ capabilities: [one, more] }), /permits .*http:default/],
+    [(one) => void one.permissions.pop(), /the record says .*core:event:default/],
+  ]) {
+    assert.match(having(change), wanted);
+  }
+  const added = (name, text) => problems(({ files }) => (files[name] = text));
+  assert.match(
+    added("src-tauri/capabilities/more.json", JSON.stringify(more)),
+    /more\.json permits http:default; the record says nothing/,
+  );
+  assert.match(added("src-tauri/capabilities/more.toml", "x"), /more\.toml is in a format/);
+  assert.match(
+    added(
+      "src-tauri/tauri.macos.conf.json",
+      JSON.stringify({ app: { security: { capabilities: [more] } } }),
+    ),
+    /gives permissions of its own/,
+  );
+  assert.match(
+    problems(({ files }) => delete files[file]),
+    /lists src-tauri\/capabilities\/default\.json, which is gone/,
+  );
+});
+
 test("a package counts until someone sorts it", () => {
   assert.match(
     problems(({ dependencies }) => dependencies.push("new-one")),
@@ -296,6 +432,29 @@ test("the app's own limits have to stay", () => {
     ["src/components/spec/SpecViewer.tsx", "img: ({ alt })", "b: ({ alt })"],
     [SENDER, "build_prompt(requirement, framework)", "build_prompt(requirement, framework, code)"],
     [SENDER, "let client = client()?;", "let client = other()?;"],
+    [
+      SENDER,
+      ".timeout(std::time::Duration::from_secs(60))",
+      '.timeout(std::time::Duration::from_secs(60))\n        .user_agent(std::fs::read_to_string("spec").unwrap())',
+    ],
+    [
+      SENDER,
+      ".redirect(reqwest::redirect::Policy::none())",
+      ".default_headers(extra())\n        .redirect(reqwest::redirect::Policy::none())",
+    ],
+    [SENDER, ".build()", '.resolve("api.anthropic.com", addr)\n        .build()'],
+    [
+      SENDER,
+      ".map_err(AppError::Http)",
+      ".danger_accept_invalid_certs(true)\n        .map_err(AppError::Http)",
+    ],
+    [SENDER, "        .json(&request)", "        .query(&spec)\n        .json(&request)"],
+    [SENDER, "claude_request(requirement, framework)", "claude_request(&more, framework)"],
+    [
+      "src-tauri/src/commands/test_gen.rs",
+      "    let mut generated_tests = Vec::new();",
+      "    let requirements = with_code(requirements);\n    let mut generated_tests = Vec::new();",
+    ],
     ["index.html", 'content="off"', 'content="on"'],
   ]) {
     const without = problems(({ files }) => {
@@ -304,17 +463,35 @@ test("the app's own limits have to stay", () => {
     });
     assert.match(without, new RegExp(`${file} no longer has the limit`));
   }
+  const jsonschema = problems((app) => {
+    const before = 'jsonschema = { version = "0.33", default-features = false }';
+    assert.ok(app.cargoToml.includes(before), before);
+    app.cargoToml = app.cargoToml.replace(
+      before,
+      'jsonschema = { version = "0.33", default-features = false, features = ["resolve-http"] }',
+    );
+  });
+  assert.match(jsonschema, /src-tauri\/Cargo.toml no longer has the limit/);
 });
 
 test("ordinary code raises no alarm", () => {
   for (const [file, code] of [
     ["src/App.tsx", "const location = useLocation(); const w: WebviewWindow = x;"],
-    ["src-tauri/src/utils.rs", 'let location = 3; run("install.sh"); let x = "log.info";'],
     [
       "src-tauri/src/utils.rs",
-      "pub fn fetch(id: i64) {} \n db.fetch(1); queue.post(message); Client::new()",
+      'let mut location = 3; location = 4; run("install.sh"); let x = "log.info";',
     ],
+    [
+      "src-tauri/src/utils.rs",
+      "pub fn fetch(id: i64) {} \n db.fetch(1); queue.post(message); conn.execute(sql)",
+    ],
+    ["src/components/test/TestGenerationPanel.tsx", "generateTests.isPending && <Busy />"],
+    ["src/App.tsx", 'import "x/client"; <Provider client={a} />; "Command or client"'],
+    ["src/App.tsx", "let location = a; <Routes location={location} />; a.href === b"],
+    [SENDER, 'reply.headers().get("retry-after"); seen.delete("a-b");'],
+    [SENDER, "v.get(0);"],
     ["src/App.tsx", 'query.refetch(); "Could not fetch (offline)"; <a href={`#${id}`}>'],
+    ["src/App.tsx", '<Pin location="Berlin" />; place.location = "Berlin";'],
   ]) {
     assert.equal(adding(file, code), "", code);
   }

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { dependencyNames, readShipped, shippedCode } from "./shipped.mjs";
+import { dependencyNames, readShipped, refuseReplacements, shippedCode } from "./shipped.mjs";
 
 const squeeze = (text) => text.replace(/\s/g, "");
 
@@ -20,6 +20,7 @@ test("comments and tests do not count", () => {
     ],
     ["x.css", "a{} /* https://docs.example.com */ b{}", "a{}b{}"],
     ["x.html", "<!-- https://docs.example.com --><p>", "<p>"],
+    ["x.htm", "<!-- https://docs.example.com --><p>", "<p>"],
     [
       "x.html",
       '<!--><script src="a"></script><!-- <script>b</script> -->',
@@ -74,6 +75,7 @@ test("nothing hides behind what only looks like a comment", () => {
     ["x.svg", '<!DOCTYPE svg [<!ENTITY a SYSTEM "https://x.example.com">]><svg/>'],
     ["x.html", '<script>a = "<!--"; fetch(u); b = "-->"</script>'],
     ["x.html", '<p title="<!--"><script src="//x.example.com"></script><p title="-->">'],
+    ["x.scss", "$a: '//x.example.com'; // @import"],
     ["x.svg", "<![CDATA[<!--]]><image href='//x.example.com'/><![CDATA[-->]]>"],
   ]) {
     assert.equal(shippedCode(file, code), code);
@@ -102,6 +104,9 @@ test("only files that do not ship are left out", (t) => {
     "src-tauri/src/shared.rs": "ships",
     "public/a.svg": "ships",
     "src/a.css": "ships",
+    "src/a.scss": "ships",
+    "public/old.htm": "ships",
+    "public/OLD.HTML": "ships",
     "src-tauri/src/lib.rs":
       "// #[cfg(test)] mod utils;\nmod utils;\nmod shared;\n#[cfg(test)]\nmod only_test;\n#[cfg(test)]\nmod net;\n#[cfg(not(test))]\nmod net;\n#[cfg(test)]\nmod tests {\n    fetch(u);\n}\nfn last() {}\n",
     "src-tauri/src/utils.rs": "ships",
@@ -123,12 +128,48 @@ test("only files that do not ship are left out", (t) => {
     '#[cfg(test)] mod net;\n#[path = "net.rs"]\nmod real;',
   );
   assert.throws(() => readShipped(folder), /not understood/);
+  for (const taken of ['include!("../sender.inc");', 'include ! { "../sender.inc" }']) {
+    writeFileSync(join(folder, "src-tauri/src/main.rs"), taken);
+    assert.throws(() => readShipped(folder), /include! is not understood/, taken);
+  }
+  writeFileSync(join(folder, "src-tauri/src/main.rs"), 'include_str!("x.json");');
+  readShipped(folder);
+});
+
+test("a file it cannot read stops it, a picture does not", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "outbound-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  mkdirSync(join(folder, "public"));
+  mkdirSync(join(folder, "src-tauri"));
+  for (const name of ["a.png", "b.woff2", "c.ttf", "d.otf", "e.avif"])
+    writeFileSync(join(folder, "public", name), "");
+  assert.deepEqual(readShipped(folder), {});
+  for (const name of ["public/sender.wasm", "public/a.pdf", "public/plain"]) {
+    writeFileSync(join(folder, name), "");
+    assert.throws(() => readShipped(folder), /cannot read this kind/, name);
+    rmSync(join(folder, name));
+  }
+  for (const name of [
+    "Cargo.toml",
+    ".cargo",
+    "src-tauri/.cargo",
+    ".pnpmfile.cjs",
+    ".pnpmfile.mjs",
+    ".npmrc",
+  ]) {
+    writeFileSync(join(folder, name), "");
+    assert.throws(() => readShipped(folder), /does not read this/, name);
+    rmSync(join(folder, name));
+  }
 });
 
 test("every package counts, declared or only imported", () => {
   const files = {
     "src/x.ts":
       'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";\nimport a from "./a"; import { b } from "same-line"; const c = require("old");\ns.replace(/`/g, ""); await import("behind-a-regex"); u.replace(/https?:\\/\\//, ""); import("behind-another");',
+    "src/a.css": '@import "evil-package/x.css"; @plugin "evil-plugin"; @config "evil-config";',
+    "src/b.scss": '@reference "evil-ref"; @forward "evil-forward"; @use "evil-use";',
+    "index.html": '<script type="module">import "evil-inline";</script>',
   };
   const cargo =
     '[dependencies]\nserde = "1"\n[dependencies.big-one]\nversion = "1"\n[build-dependencies]\ntool = "1"\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n';
@@ -147,8 +188,16 @@ test("every package counts, declared or only imported", () => {
     "old",
     "behind-a-regex",
     "behind-another",
+    "evil-package",
+    "evil-plugin",
+    "evil-config",
+    "evil-ref",
+    "evil-forward",
+    "evil-use",
+    "evil-inline",
     "serde",
     "big-one",
+    "tool",
     "libc",
   ]);
 });
@@ -163,9 +212,12 @@ test("a dependency counts however Cargo.toml writes it", () => {
     ['[dependencies]\nfine = { version = "1", package = "git2" }', ["fine", "git2"]],
     ['[dependencies.fine]\npackage = "git2"', ["fine", "git2"]],
     [
-      '[dev-dependencies]\na = { package = "b" }\n[target.x.build-dependencies.c]\nversion = "1"',
-      [],
+      '[dev-dependencies]\na = { package = "b", path = "../b" }\n[target.x.build-dependencies.c]\nversion = "1"',
+      ["c"],
     ],
+    ['[build-dependencies]\na = { version = "1", package = "b" }', ["a", "b"]],
+    ['[package]\nbuild = "build.rs"\n[lib]\nname = "x"\n[features]\npath = []', []],
+    ["[package]\nbuild = false", []],
     ['[package]\ndescription = "Reads dependencies" # dependencies', []],
   ]) {
     assert.deepEqual(names(cargo), wanted, cargo);
@@ -176,7 +228,111 @@ test("a dependency counts however Cargo.toml writes it", () => {
     "[dependencies.a.b]",
     `target.'cfg(target_os = "macos")'.dependencies.curl = "1"`,
     "[target]\nx = { dependencies = {} }",
+    '[patch.crates-io]\nreqwest = { git = "https://x.example.com/r" }',
+    '["patch"."https://github.com/a/b"]\nc = { path = "../c" }',
+    'patch.crates-io.reqwest = { path = "../r" }',
+    "[patch.crates-io]",
+    "[replace]",
+    'patch.crates-io.reqwest = "1"',
+    '[replace]\n"reqwest:0.12.0" = { path = "../r" }',
+    '[dependencies]\nreqwest = { git = "https://x.example.com/r" }',
+    '[dependencies.reqwest]\npath = "../r"',
+    '[dependencies]\nreqwest = { version = "1", registry = "mine" }',
+    '[dependencies]\nreqwest = { version = "1", registry-index = "https://x.example.com/index" }',
+    '[package]\nworkspace = "../other"',
+    '[build-dependencies]\ntauri-build = { git = "https://x.example.com/r" }',
+    '[target.x.build-dependencies.cc]\npath = "../cc"',
+    'build-dependencies = { a = "1" }',
+    '[lib]\npath = "other/lib.rs"',
+    '[[bin]]\nname = "x"\npath = "other/main.rs"',
+    'lib.path = "other/lib.rs"',
+    '[package]\nbuild = "other.rs"',
   ]) {
     assert.throws(() => names(cargo), /not understood/, cargo);
+  }
+});
+
+test("a package put in place of another stops it", () => {
+  const plain =
+    'minimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - foo\nallowBuilds:\n  esbuild: true\n# why\noverrides:\n  "a@^7": 7.1.2\n  b: ^1.2.3 # c\n  \'c\': ">=1.2 <2 || 3.x"\n  a>b: 1.0.0\n';
+  refuseReplacements("{}", plain);
+  for (const line of [
+    "  react: npm:other@1",
+    '  "react": "npm:other@1"',
+    "  react: link:../other",
+    "  react: file:../other",
+    "  react: https://x.example.com/r.tgz",
+    "  react: github:a/b",
+    "  react: $other",
+    "  ? react",
+  ]) {
+    assert.throws(() => refuseReplacements("{}", plain + line), /in place of another/, line);
+  }
+  for (const line of ["patchedDependencies:", "overrides: { react: npm:other@1 }", "catalog:"]) {
+    assert.throws(() => refuseReplacements("{}", plain + line), /does not know this setting/, line);
+  }
+  for (const page of [
+    '{"pnpm":{"overrides":{"a":"npm:b@1"}}}',
+    '{"resolutions":{"a":"npm:b@1"}}',
+    '{"overrides":{"a":"npm:b@1"}}',
+  ]) {
+    assert.throws(() => refuseReplacements(page, plain), /in place of another/, page);
+  }
+  for (const from of ["github:a/b", "file:../b", "https://x.example.com/b.tgz"]) {
+    const page = JSON.stringify({ dependencies: { b: from } });
+    assert.throws(() => dependencyNames(page, ""), /source of b is not understood/, from);
+  }
+});
+
+test("the page may take in only what this check reads", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "outbound-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  for (const place of ["src/lib", "src-tauri", "public"])
+    mkdirSync(join(folder, place), { recursive: true });
+  writeFileSync(join(folder, "public/logo.png"), "");
+  const reading = (file, text) => {
+    writeFileSync(join(folder, file), text);
+    try {
+      return Object.keys(readShipped(folder)).length;
+    } finally {
+      rmSync(join(folder, file));
+    }
+  };
+  for (const [file, text] of [
+    ["src/lib/a.ts", 'import "../../other/send";'],
+    ["src/lib/a.ts", 'export * from "/other/send";'],
+    ["src/lib/a.ts", 'await import("../../other/send.ts?raw");'],
+    ["src/lib/a.ts", "await import(`../../${name}`);"],
+    ["src/lib/a.ts", 'import.meta.glob("../../other/*.ts");'],
+    ["src/lib/a.ts", 'import.meta.glob(["./*.ts", "/other/*.ts"]);'],
+    ["src/lib/a.ts", 'import.meta.glob("./*.ts", { base: "../../other" });'],
+    ["src/lib/a.ts", "import.meta.glob(names);"],
+    ["src/lib/a.ts", 'new Worker(new URL("../../other/w.ts", import.meta.url));'],
+    ["src/a.css", '@import "../other/a.css";'],
+    ["src/a.css", '@plugin "../other/plugin.js";'],
+    ["src/a.css", '@config "../other/tailwind.config.js";'],
+    ["src/a.css", '@reference "../other/a.css";'],
+    ["src/a.css", '@forward "../other/a.css";'],
+    ["src/a.css", "a { background: url(../other/a.svg); }"],
+    ["src/lib/a.ts", 'import "#send";'],
+    ["index.html", '<script type="module" src="/other/send.ts"></script>'],
+    ["index.html", '<script type="module" src="other/send.ts"></script>'],
+    ["index.html", '<link rel="stylesheet" href="./other/a.css">'],
+    ["index.html", '<script type="module">import "/other/send.ts";</script>'],
+    ["index.html", '<script type="module">import "#send";</script>'],
+  ]) {
+    assert.throws(() => reading(file, text), /does not read|not understood/, text);
+  }
+  for (const [file, text] of [
+    ["src/lib/a.ts", 'import "../own"; import "/src/own"; import ".."; import "react";'],
+    ["src/lib/a.ts", 'import.meta.glob("../pages/*.tsx"); new URL("./w.ts", import.meta.url);'],
+    [
+      "src/a.css",
+      '@import "tailwindcss"; a { background: url("/logo.png") url(data:image/png,x); }',
+    ],
+    ["index.html", '<img src="data:image/png,x"><link href="https://x.example.com/a.css">'],
+    ["index.html", '<link href="/logo.png"><a href="#x"></a><script src="/src/main.tsx"></script>'],
+  ]) {
+    assert.equal(reading(file, text), 1, text);
   }
 });

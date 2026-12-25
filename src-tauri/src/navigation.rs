@@ -14,6 +14,9 @@ fn is_own_page(url: &Url, dev: bool) -> bool {
         // Windows and Android serve the app from here.
         ("http" | "https", Some("tauri.localhost")) => true,
         ("http", Some("localhost")) => dev && url.port() == Some(1420),
+        // A file the app made itself, such as an exported report. Linux asks before saving it.
+        ("blob", _) => Url::parse(url.path())
+            .is_ok_and(|made_by| made_by.scheme() != "blob" && is_own_page(&made_by, dev)),
         _ => url.as_str() == "about:blank",
     }
 }
@@ -34,6 +37,8 @@ mod tests {
             "http://tauri.localhost/",
             "https://tauri.localhost/settings",
             "about:blank",
+            "blob:tauri://localhost/2f0c",
+            "blob:http://tauri.localhost/2f0c",
         ] {
             assert!(allowed(url, false), "{url}");
         }
@@ -49,6 +54,9 @@ mod tests {
             "http://localhost:8080/",
             "file:///etc/hosts",
             "data:text/html,hi",
+            "blob:https://example.com/2f0c",
+            "blob:blob:tauri://localhost/2f0c",
+            "blob:null/2f0c",
         ] {
             assert!(!allowed(url, true), "{url}");
         }

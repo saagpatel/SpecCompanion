@@ -59,7 +59,7 @@ jobs:
         with:
           workspaces: living-spec
           # Pull requests read what main saved. Saving their own copy took them about 30 seconds.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
       - name: Check module layers
         id: layers
         run: sh living-spec/scripts/check-layers.sh

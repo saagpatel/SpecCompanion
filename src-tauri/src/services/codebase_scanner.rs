@@ -88,99 +88,7 @@ fn walk_dir(
     Ok(())
 }
 
-/// The source with its texts and comments blanked out. What stands in them is not a name, but
-/// perhaps a password, and names go to the API.
-fn code_only(content: &str, ext: &str) -> String {
-    let mut code = String::with_capacity(content.len());
-    let mut rest = content;
-    while let Some(first) = rest.chars().next() {
-        let hidden = hidden_length(rest, ext);
-        if hidden == 0 {
-            code.push(first);
-            rest = &rest[first.len_utf8()..];
-        } else {
-            let blanks = rest[..hidden].chars();
-            code.extend(blanks.map(|c| if c == '\n' { '\n' } else { ' ' }));
-            rest = &rest[hidden..];
-        }
-    }
-    code
-}
-
-/// How far the text or comment goes that `rest` begins with, or 0.
-fn hidden_length(rest: &str, ext: &str) -> usize {
-    let up_to = |open: usize, close: &str| {
-        rest[open..]
-            .find(close)
-            .map_or(rest.len(), |at| open + at + close.len())
-    };
-    let hash_comments = matches!(ext, "py" | "rb");
-    if rest.starts_with(if hash_comments { "#" } else { "//" }) {
-        return rest.find('\n').unwrap_or(rest.len());
-    }
-    if !hash_comments && rest.starts_with("/*") {
-        return up_to(2, "*/");
-    }
-    if matches!(ext, "py" | "java" | "cs") && rest.starts_with("\"\"\"") {
-        return up_to(3, "\"\"\"");
-    }
-    if ext == "py" && rest.starts_with("'''") {
-        return up_to(3, "'''");
-    }
-    if ext == "rs" && rest.starts_with('r') {
-        let hashes = rest[1..].chars().take_while(|c| *c == '#').count();
-        if rest[1 + hashes..].starts_with('"') {
-            return up_to(2 + hashes, &format!("\"{}", "#".repeat(hashes)));
-        }
-    }
-    // In C#, @"..." knows no backslash, and "" is a quote in it.
-    if ext == "cs" && (rest.starts_with("@\"") || rest.starts_with("@$\"")) {
-        let mut end = rest.find('"').map_or(rest.len(), |at| at + 1);
-        while let Some(at) = rest[end..].find('"') {
-            end += at + 1;
-            if !rest[end..].starts_with('"') {
-                return end;
-            }
-            end += 1;
-        }
-        return rest.len();
-    }
-    quoted_length(rest, ext)
-}
-
-fn quoted_length(rest: &str, ext: &str) -> usize {
-    let mut chars = rest.char_indices();
-    let quote = match chars.next() {
-        Some((_, c @ ('"' | '\''))) => c,
-        Some((_, '`')) if matches!(ext, "js" | "jsx" | "ts" | "tsx" | "go") => '`',
-        _ => return 0,
-    };
-    // 'a is a lifetime in Rust, 'a' is a letter.
-    if quote == '\''
-        && ext == "rs"
-        && !rest[1..].starts_with('\\')
-        && rest.chars().nth(2) != Some('\'')
-    {
-        return 0;
-    }
-    let many_lines = quote == '`' || ext == "rs";
-    let escapes = !(quote == '`' && ext == "go");
-    while let Some((at, c)) = chars.next() {
-        if c == quote {
-            return at + 1;
-        }
-        if c == '\n' && !many_lines {
-            return at;
-        }
-        if c == '\\' && escapes {
-            chars.next();
-        }
-    }
-    rest.len()
-}
-
 fn extract_symbols(content: &str, file_path: &str, ext: &str, symbols: &mut Vec<CodeSymbol>) {
-    let content = &code_only(content, ext);
     match ext {
         "ts" | "tsx" | "js" | "jsx" => extract_js_ts_symbols(content, file_path, symbols),
         "py" => extract_python_symbols(content, file_path, symbols),
@@ -431,16 +339,12 @@ fn extract_method_name_before_paren(line: &str) -> Option<String> {
     let paren = line.find('(')?;
     let before = line[..paren].trim();
     let candidate = before.split_whitespace().last()?;
-    // Get<T>(...) in C# is called Get.
-    let candidate = candidate
-        .split_once('<')
-        .map_or(candidate, |(name, _)| name);
     let cleaned = candidate.trim_matches(|c: char| c == '<' || c == '>' || c == ':' || c == ',');
-    let is_name = cleaned.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
-        && cleaned
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
-    is_name.then(|| cleaned.to_string())
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
 }
 
 fn extract_after_keyword(line: &str, keyword: &str) -> Option<String> {
@@ -526,75 +430,6 @@ fn is_comment_line(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn names(ext: &str, code: &str) -> Vec<String> {
-        let mut symbols = Vec::new();
-        extract_symbols(code, "file", ext, &mut symbols);
-        symbols.into_iter().map(|symbol| symbol.name).collect()
-    }
-
-    #[test]
-    fn texts_and_comments_give_no_names() {
-        for (ext, code) in [
-            ("java", r#"String k = "Old one; hunter2 (temp)";"#),
-            ("java", r#"String k = "say \"hi\"; hunter2 (temp)";"#),
-            ("java", "int a; /* old; hunter2 (temp) */"),
-            ("java", "int a; // old; hunter2 (temp)"),
-            (
-                "java",
-                "String k = \"\"\"\n  \"old\"; hunter2 (temp)\n\"\"\";",
-            ),
-            ("cs", r#"var k = $"Hi {user} hunter2 (temp)";"#),
-            ("cs", r#"var k = @"C:\"; var l = "x; hunter2 (temp)";"#),
-            ("cs", r#"var k = @$"a ""b""; hunter2 (temp)";"#),
-            ("cs", r#"var k = "first class hunter2";"#),
-            ("js", "const k = `a\nfunction hunter2 b`;"),
-            ("ts", "const k = 'class hunter2'; // class hunter2"),
-            ("tsx", "/*\nclass hunter2\n*/"),
-            ("py", "k = \"\"\"\nclass hunter2\n\"\"\"\n# def hunter2"),
-            ("py", "k = '''\nclass hunter2\n'''"),
-            ("rb", "# class hunter2\nk = 'class hunter2'"),
-            ("go", "k := `\\`; l := `\nfunc hunter2(a int)\n`"),
-            ("rs", "let k = \"\nfn hunter2\"; /* fn hunter2 */"),
-            ("rs", "let k = r#\"\"\nfn hunter2\"#;"),
-        ] {
-            assert_eq!(names(ext, code), Vec::<String>::new(), "{ext}: {code}");
-        }
-    }
-
-    #[test]
-    fn code_behind_texts_and_comments_still_counts() {
-        for (ext, code) in [
-            ("java", r#"@Path("/a;b") class Kept { String s = "\\"; }"#),
-            ("java", "char q = '\"'; /* a */ void Kept() {}"),
-            ("cs", r#"var k = @"C:\"; T Kept<T>(int id) {}"#),
-            ("js", "const a = 'it\\'s'; function Kept() {}"),
-            ("js", "// it's\nfunction Kept() {}"),
-            ("tsx", "<p>don't</p>\nfunction Kept() {}"),
-            ("py", "# it's\ndef Kept(): pass"),
-            ("rb", "a = \"#{b}\"\ndef Kept\nend"),
-            ("go", "a := '\"'\nfunc Kept() {}"),
-            (
-                "rs",
-                "const A: &'static str = \"a\"; const Q: char = '\"'; fn Kept<'a>() {}",
-            ),
-            ("rs", "const N: char = '\\n'; fn Kept() {}"),
-        ] {
-            assert_eq!(names(ext, code), ["Kept"], "{ext}: {code}");
-        }
-    }
-
-    #[test]
-    fn only_a_name_counts_as_a_method() {
-        let line = |text| extract_method_name_before_paren(text);
-        assert_eq!(
-            line("public List<String> findAll()"),
-            Some("findAll".into())
-        );
-        assert_eq!(line("public T Get<T>(int id)"), Some("Get".into()));
-        assert_eq!(line("static void $run_2(int a)"), Some("$run_2".into()));
-        assert_eq!(line("int 2nd("), None);
-    }
 
     // ============ JavaScript/TypeScript Tests ============
     #[test]

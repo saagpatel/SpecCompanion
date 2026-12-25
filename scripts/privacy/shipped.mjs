@@ -1,4 +1,4 @@
-// Reads the source that ends up in the app: without comments, without tests.
+// Reads the source that ends up in the app: without comments, without the tests in Rust files.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
@@ -13,7 +13,6 @@ const SHIPPED = [
 const SHIPPED_FILES = ["index.html", "src-tauri/build.rs", "src-tauri/Info.plist"];
 export const TAURI_CONFIG = /^(tauri(\.[\w-]+)?\.conf\.json5?|Tauri(\.[\w-]+)?\.toml)$/;
 const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json5?|html|css|svg|plist|toml)$/;
-const TEST_FILE = /^src\/(.*\.(test|spec)\.[cm]?[jt]sx?|(.*\/)?__mocks__\/.*|test-setup\.ts)$/;
 
 function walk(root, path, out = []) {
   let stat;
@@ -24,7 +23,7 @@ function walk(root, path, out = []) {
   }
   if (stat.isDirectory()) {
     for (const name of readdirSync(join(root, path))) walk(root, `${path}/${name}`, out);
-  } else if (TEXT_FILE.test(path) && !TEST_FILE.test(path)) out.push(path);
+  } else if (TEXT_FILE.test(path)) out.push(path);
   return out;
 }
 
@@ -33,7 +32,10 @@ function scriptWithoutComments(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const comments = new Map();
   const visit = (node) => {
-    const parts = node.getChildren(source);
+    // A doc comment is a comment as a whole, whatever TypeScript reads in it.
+    const isDoc = ({ kind }) =>
+      kind >= ts.SyntaxKind.FirstJSDocNode && kind <= ts.SyntaxKind.LastJSDocNode;
+    const parts = node.getChildren(source).filter((part) => !isDoc(part));
     if (parts.length > 0) return parts.forEach(visit);
     if (node.kind === ts.SyntaxKind.JsxText) return;
     const from = node.getFullStart();
@@ -55,7 +57,7 @@ function scriptWithoutComments(file, text) {
 }
 
 const RUST_PART =
-  /b?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\u\{[^}]*\}|\\x..|\\.|[^'\\])'|\/\/[^\n]*|\/\*|\w+|[\s\S]/gy;
+  /[bc]?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\u\{[^}]*\}|\\x..|\\.|[^'\\])'|\/\/[^\n]*|\/\*|\w+|[\s\S]/guy;
 
 /** The code, and the same with its texts blanked out so that brackets can be counted. */
 function readRust(text) {
@@ -77,7 +79,7 @@ function readRust(text) {
       continue;
     }
     code += part[0];
-    shape += /^(b?r#*"|"|'.)/.test(part[0]) ? "_".repeat(part[0].length) : part[0];
+    shape += /^([bc]?r#*"|"|'.)/u.test(part[0]) ? "_".repeat(part[0].length) : part[0];
   }
   return { code, shape };
 }
@@ -85,9 +87,10 @@ function readRust(text) {
 /** Leaves out what stands in brackets behind #[cfg(test)]: a module, a function, an import. */
 function rustWithoutTests(text) {
   let { code, shape } = readRust(text);
-  // Only in front of an item. A marked enum variant or field has no brackets of its own.
+  // Only in front of an item. A marked enum variant or field has no brackets of its own, and an
+  // `fn` without a name is a type.
   const marked =
-    /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*(?:mod|fn|use|impl|struct|enum|trait)\b[^{;]*\{/g;
+    /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*(?:(?:mod|fn|struct|enum|trait)\s+\w|(?:use|impl)\b)[^{;]*\{/g;
   for (let found = marked.exec(shape); found; found = marked.exec(shape)) {
     let end = marked.lastIndex;
     for (let depth = 1; depth > 0 && end < shape.length; end++) {
@@ -100,12 +103,17 @@ function rustWithoutTests(text) {
   return code;
 }
 
+const CSS_COMMENT =
+  /("(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|url\(\s*(?!["'\s)])(?:\\[\s\S]|[^)\\])*\))|\/\*[\s\S]*?\*\//gi;
+// A script, a style, a raw part and a tag with its texts can contain what looks like a comment.
+const PAGE_COMMENT =
+  /(<(script|style|title|textarea|noscript|iframe|xmp|noembed|noframes)\b[\s\S]*?(?:<\/\2\s*>|$)|<!\[CDATA\[[\s\S]*?\]\]>|<\w(?:"[^"]*"|'[^']*'|[^"'>])*>)|<!--(?:-?>|[\s\S]*?--!?>)|<!DOCTYPE[^>[]*>/gi;
+
 export function shippedCode(file, text) {
   if (file.endsWith(".rs")) return rustWithoutTests(text);
   if (/\.[cm]?[jt]sx?$/.test(file)) return scriptWithoutComments(file, text);
-  if (file.endsWith(".css")) return text.replace(/\/\*[\s\S]*?\*\//g, " ");
-  if (/\.(html|svg|plist)$/.test(file))
-    return text.replace(/<!--[\s\S]*?-->|<!DOCTYPE[^>]*>/gi, " ");
+  if (file.endsWith(".css")) return text.replace(CSS_COMMENT, (_, kept) => kept ?? " ");
+  if (/\.(html|svg|plist)$/.test(file)) return text.replace(PAGE_COMMENT, (_, kept) => kept ?? " ");
   return text;
 }
 
@@ -116,6 +124,11 @@ export function readShipped(root) {
   const files = {};
   for (const path of paths.flatMap((p) => walk(root, p))) {
     files[path] = shippedCode(path, readFileSync(join(root, path), "utf8"));
+  }
+  for (const [file, text] of Object.entries(files)) {
+    // Then the name of a module no longer says which file it is.
+    if (file.endsWith(".rs") && /#\s*!?\s*\[[^\]]*\bpath\s*=/.test(text))
+      throw new Error(`${file}: a module with its own path is not understood`);
   }
   // The compiler leaves out a module when every line that declares it is marked as a test,
   // in main.rs and in lib.rs.
@@ -141,26 +154,48 @@ export function readShipped(root) {
 
 /** Direct dependencies that ship: declared ones, and any other the page imports. */
 export function dependencyNames(packageJson, cargoToml, files = {}) {
-  const names = Object.keys(JSON.parse(packageJson).dependencies ?? {});
+  const names = [];
+  const { dependencies, optionalDependencies } = JSON.parse(packageJson);
+  for (const [name, version] of Object.entries({ ...dependencies, ...optionalDependencies })) {
+    names.push(name);
+    // What ships is the package behind a changed name.
+    const real = String(version).match(/^npm:((?:@[\w.-]+\/)?[\w.-]+)/)?.[1];
+    if (real) names.push(real);
+  }
   for (const [file, text] of Object.entries(files)) {
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
-    for (const [, name] of text.matchAll(
-      /(?:^\s*(?:import|export)\b[^"'`;()=]*\bfrom\s*|^\s*import\s*|^\s*\}\s*from\s*|\b(?:import|require)\s*\(\s*)["'`]((?:@[\w.-]+\/)?[\w][\w.-]*)(?:\/[^"'`]*)?["'`]/gm,
-    )) {
-      names.push(name);
-    }
-  }
-  let inDependencies = false;
-  for (const line of cargoToml.split("\n")) {
-    const table = line.match(/^\s*\[(.+)\]\s*$/)?.[1];
-    if (table) {
-      inDependencies = /(^|\.)dependencies$/.test(table);
-      const single = table.match(/(?:^|\.)dependencies\.([\w-]+)$/)?.[1];
-      if (single) names.push(single);
-    } else if (inDependencies) {
-      const name = line.match(/^\s*([\w-]+)\s*(=|\.)/)?.[1];
+    for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles) {
+      const name = fileName.match(/^(?:@[\w.-]+\/)?\w[\w.-]*/)?.[0];
       if (name) names.push(name);
     }
+  }
+  /** Where a line stands: in the list of dependencies, in the table of one, or elsewhere. */
+  let place = "elsewhere";
+  for (const typed of cargoToml.split("\n")) {
+    const line = typed
+      .replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*$/g, (_, text) => text ?? "")
+      // A quoted name is the same as the name.
+      .replace(/["']([\w-]+)["'](?=\s*[\].=])/g, "$1")
+      .trim();
+    const table = line.match(/^\[+\s*(.*?)\s*\]+$/)?.[1];
+    if (table !== undefined) {
+      const found = table.match(/(?:^|\.)\s*dependencies(?:\s*\.\s*([\w-]+))?$/);
+      place = !found ? "elsewhere" : found[1] ? "one" : "list";
+      if (found?.[1]) names.push(found[1]);
+      if (found || /(^|\.)\s*(dev|build)-dependencies\b/.test(table)) continue;
+    } else if (place === "list") {
+      const name = line.match(/^([\w-]+)\s*[=.]/)?.[1];
+      if (name) names.push(name);
+    }
+    // What ships is the package behind a changed name.
+    const renamed = line.match(/\bpackage\s*=\s*["']([\w-]+)["']/)?.[1];
+    if (renamed && place !== "elsewhere") names.push(renamed);
+    // Better to stop than to miss something.
+    if (
+      place === "elsewhere" &&
+      /(^|[^\w-])dependencies\b/.test(line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, ""))
+    )
+      throw new Error(`Cargo.toml: this line about dependencies is not understood: ${typed}`);
   }
   return [...new Set(names)];
 }

@@ -23,7 +23,7 @@ Living Spec is a separate Rust CLI for linking requirements to executable tests 
 
 ## Build and Verify
 
-Use Node 22.x (22.19 or newer) or 24+ and pnpm 10. The desktop crate requires Rust 1.95 or newer and the Tauri platform prerequisites linked in the [README](README.md).
+Use Node 22.x (22.19 or newer) or 24+ and pnpm 11.5.2. The desktop crate requires Rust 1.95 or newer and the Tauri platform prerequisites linked in the [README](README.md).
 
 ```bash
 pnpm install --frozen-lockfile

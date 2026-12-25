@@ -1253,7 +1253,9 @@ fn assess_trust_anchor(
     })
 }
 
+// The arguments are the fields the frontend sends with this command.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn import_signer_trust_policy(
     state: State<'_, Database>,
     project_id: String,
@@ -1303,6 +1305,8 @@ pub fn import_signer_trust_policy(
     )
 }
 
+// Takes over the fields of the command above, one by one.
+#[allow(clippy::too_many_arguments)]
 fn import_authorized_trust_policy(
     conn: &rusqlite::Connection,
     project_id: &str,
@@ -1380,8 +1384,8 @@ fn import_authorized_trust_policy(
         project_id,
         &bundle.payload.policies,
         &bundle.payload.source_project_id,
-        &fingerprint,
-        &payload_sha256,
+        fingerprint,
+        payload_sha256,
         &bundle.payload.source_history_head_digest,
         bundle.payload.source_history_event_count,
         &destination_revision,
@@ -1995,6 +1999,8 @@ fn protected_project_identity_was_configured(
     .is_ok()
 }
 
+// The error is the status shown to the user, built at most once per call, so its size is fine.
+#[allow(clippy::result_large_err)]
 fn load_protected_project_identity(
     conn: &rusqlite::Connection,
     project_id: &str,
@@ -2764,6 +2770,8 @@ fn validate_portable_history_proof(payload: &TrustPolicyPayload) -> bool {
     true
 }
 
+// Each argument is one recorded fact about the import.
+#[allow(clippy::too_many_arguments)]
 fn import_verified_trust_policy(
     conn: &rusqlite::Connection,
     project_id: &str,
@@ -3841,7 +3849,9 @@ mod tests {
             status: "trusted".into(),
             provenance: "rotation ceremony ticket SEC-42".into(),
         };
-        let preview = preview_trust_policy(&conn, &second.id, &[recovery_policy.clone()]).unwrap();
+        let preview =
+            preview_trust_policy(&conn, &second.id, std::slice::from_ref(&recovery_policy))
+                .unwrap();
         assert_eq!(preview[0].action, "add");
         assert_eq!(preview[0].current_status, None);
 

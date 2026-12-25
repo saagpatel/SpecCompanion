@@ -3,14 +3,21 @@
 build:
 	cargo build --locked --manifest-path src-tauri/Cargo.toml --release
 
+# Format, lint, types, script tests and Rust tests. Not in here, but run by GitHub: the browser
+# and Lighthouse tests, the living-spec suite, the oldest supported Rust and the app bundle.
 check:
-	cargo check --locked --manifest-path src-tauri/Cargo.toml
+	@for tool in cargo pnpm node; do command -v $$tool >/dev/null 2>&1 || { echo "Missing $$tool. Install it, then run pnpm install --frozen-lockfile." >&2; exit 127; }; done
+	cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+	$(MAKE) lint
+	pnpm ui:gate:static
+	$(MAKE) test
+	@set -e; for script in scripts/git/tests/*.sh; do echo "$$script"; bash "$$script"; done
 
 test:
 	cargo test --locked --manifest-path src-tauri/Cargo.toml
 
 lint:
-	cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+	cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
 run:
 	cargo run --locked --manifest-path src-tauri/Cargo.toml

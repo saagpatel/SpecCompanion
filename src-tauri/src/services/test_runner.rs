@@ -46,10 +46,7 @@ pub fn run_jest_test(test_file: &str, working_dir: &str) -> Result<ExecutionResu
     run_jest_test_with_config(test_file, working_dir, RunnerConfig::default())
 }
 
-pub fn run_pytest_test(test_file: &str, working_dir: &str) -> Result<ExecutionResult, AppError> {
-    run_pytest_test_with_config(test_file, working_dir, RunnerConfig::default())
-}
-
+#[cfg(test)]
 pub fn run_pytest_test_with_environment(
     test_file: &str,
     working_dir: &str,
@@ -86,10 +83,12 @@ pub fn run_vitest_test(test_file: &str, working_dir: &str) -> Result<ExecutionRe
     run_vitest_test_with_config(test_file, working_dir, RunnerConfig::default())
 }
 
+#[cfg(test)]
 pub fn run_unittest_test(test_file: &str, working_dir: &str) -> Result<ExecutionResult, AppError> {
     run_unittest_test_with_config(test_file, working_dir, RunnerConfig::default())
 }
 
+#[cfg(test)]
 pub fn run_unittest_test_with_environment(
     test_file: &str,
     working_dir: &str,
@@ -143,7 +142,7 @@ pub fn run_jest_test_with_config(
         ));
     }
     let runner = std::fs::canonicalize(&runner)?;
-    if !runner.starts_with(&paths.root.join("node_modules")) {
+    if !runner.starts_with(paths.root.join("node_modules")) {
         return Ok(blocked("The Jest executable resolves outside this project"));
     }
     let mut command = Command::new(&runner);
@@ -160,14 +159,6 @@ pub fn run_jest_test_with_config(
         )
         .env("NO_COLOR", "1");
     spawn_bounded(command, &paths.root, config, "Jest")
-}
-
-pub fn run_pytest_test_with_config(
-    test_file: &str,
-    working_dir: &str,
-    config: RunnerConfig,
-) -> Result<ExecutionResult, AppError> {
-    run_pytest_test_with_runtime_config(test_file, working_dir, None, None, None, config)
 }
 
 fn run_pytest_test_with_runtime_config(
@@ -249,6 +240,7 @@ pub fn run_vitest_test_with_config(
     spawn_bounded(command, &paths.root, config, "Vitest")
 }
 
+#[cfg(test)]
 pub fn run_unittest_test_with_config(
     test_file: &str,
     working_dir: &str,

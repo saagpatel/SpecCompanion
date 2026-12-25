@@ -311,6 +311,8 @@ fn migrate_v6(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+// Each argument is one field of the digest, in the order it is hashed.
+#[allow(clippy::too_many_arguments)]
 fn history_digest(
     previous: &str,
     id: &str,

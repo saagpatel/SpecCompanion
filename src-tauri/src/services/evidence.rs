@@ -227,7 +227,7 @@ fn extract_python_names(line: &str) -> Vec<String> {
     ["async def ", "def ", "class "]
         .iter()
         .filter_map(|prefix| line.strip_prefix(prefix))
-        .filter_map(|rest| identifier(rest))
+        .filter_map(identifier)
         .collect()
 }
 

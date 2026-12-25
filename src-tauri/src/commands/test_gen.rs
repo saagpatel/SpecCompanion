@@ -101,20 +101,20 @@ pub async fn generate_tests(
         (codebase_path, requirements)
     }; // lock released
 
-    let symbols = codebase_scanner::scan_codebase(&codebase_path, &settings.scan_exclusions)?;
+    // Only the templates use names from the code. A request to the API does not even read it.
+    let symbols = if request.mode == "llm" {
+        Vec::new()
+    } else {
+        codebase_scanner::scan_codebase(&codebase_path, &settings.scan_exclusions)?
+    };
 
     let mut generated_tests = Vec::new();
 
     for req in &requirements {
         let code = match request.mode.as_str() {
             "llm" => {
-                llm_generator::generate_test_with_llm(
-                    &settings.api_key,
-                    req,
-                    &request.framework,
-                    &symbols,
-                )
-                .await?
+                llm_generator::generate_test_with_llm(&settings.api_key, req, &request.framework)
+                    .await?
             }
             _ => match request.framework.as_str() {
                 "pytest" => template_generator::generate_pytest_test(req, &symbols),

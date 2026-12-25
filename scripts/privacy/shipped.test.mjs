@@ -128,7 +128,7 @@ test("only files that do not ship are left out", (t) => {
 test("every package counts, declared or only imported", () => {
   const files = {
     "src/x.ts":
-      'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";\nimport a from "./a"; import { b } from "same-line"; const c = require("old");',
+      'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";\nimport a from "./a"; import { b } from "same-line"; const c = require("old");\ns.replace(/`/g, ""); await import("behind-a-regex"); u.replace(/https?:\\/\\//, ""); import("behind-another");',
   };
   const cargo =
     '[dependencies]\nserde = "1"\n[dependencies.big-one]\nversion = "1"\n[build-dependencies]\ntool = "1"\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n';
@@ -145,6 +145,8 @@ test("every package counts, declared or only imported", () => {
     "@hidden/two",
     "same-line",
     "old",
+    "behind-a-regex",
+    "behind-another",
     "serde",
     "big-one",
     "libc",

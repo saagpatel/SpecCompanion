@@ -4,6 +4,7 @@
   "license": "MIT",
   "version": "0.1.0",
   "type": "module",
+  "packageManager": "pnpm@11.5.2",
   "scripts": {
     "dev": "vite",
     "dev:lean": "./scripts/lean-dev.sh",
@@ -91,11 +92,6 @@
     "typescript-eslint": "^8.46.1",
     "vite": "^7.3.5",
     "web-vitals": "^5.1.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
   },
   "config": {
     "commitizen": {

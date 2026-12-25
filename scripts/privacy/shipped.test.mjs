@@ -12,6 +12,12 @@ test("comments and tests do not count", () => {
     ["x.ts", "a // see https://docs.example.com and fetch(x)\nb", "ab"],
     ["x.tsx", "<p>{/* fetch(u) */}{a}</p>; /* new WebSocket(u)\n */ b", "<p>{}{a}</p>;b"],
     ["x.rs", 'a /// See https://docs.rs/git2\nb /* c /* d */ don"t e */ f', "abf"],
+    ["x.ts", "/** @see //docs.example.com */ fetch(u);", "fetch(u);"],
+    [
+      "x.ts",
+      "/** @see {@link Foo} // old\n * @param // x */ function f(a) { b(a) }",
+      "functionf(a){b(a)}",
+    ],
     ["x.css", "a{} /* https://docs.example.com */ b{}", "a{}b{}"],
     ["x.html", "<!-- https://docs.example.com --><p>", "<p>"],
     [
@@ -62,6 +68,10 @@ test("nothing hides behind what only looks like a comment", () => {
     ["x.json", '{"a": "https://x.example.com"}'],
     ["x.css", 'a{content:"/*"} b{background:url(https://x.example.com)} c{content:"*/"}'],
     ["x.css", "a{background:url(/*)} b{background:url(https://x.example.com/*/)}"],
+    ["x.css", "a{background:url(a\\)/*)} b{background:url(//x.example.com)} /*"],
+    ["x.html", "<title><!--</title><script src=x></script><title>--></title>"],
+    ["x.html", "<noscript><!--</noscript><img src=//x.example.com><textarea>--></textarea>"],
+    ["x.svg", '<!DOCTYPE svg [<!ENTITY a SYSTEM "https://x.example.com">]><svg/>'],
     ["x.html", '<script>a = "<!--"; fetch(u); b = "-->"</script>'],
     ["x.html", '<p title="<!--"><script src="//x.example.com"></script><p title="-->">'],
     ["x.svg", "<![CDATA[<!--]]><image href='//x.example.com'/><![CDATA[-->]]>"],
@@ -77,9 +87,9 @@ test("only files that do not ship are left out", (t) => {
     "index.html": "a",
     "public/smoke.test.js": "ships",
     "public/__mocks__/a.js": "ships",
-    "src/App.tsx": 'import "./lib/__mocks__";',
-    "src/App.test.tsx": "x",
-    "src/__mocks__/tauri.ts": "x",
+    "src/App.tsx": 'import "./lib/send.spec";',
+    "src/lib/send.spec.ts": "ships",
+    "src/__mocks__/tauri.ts": "ships",
     "src-tauri/build.rs": "ships",
     "src-tauri/Info.plist": "ships",
     "src-tauri/capabilities/default.json": "{}",
@@ -105,28 +115,36 @@ test("only files that do not ship are left out", (t) => {
   }
   const shipped = readShipped(folder);
   const left = Object.keys(files).filter((name) => !(name in shipped));
-  assert.deepEqual(left, [
-    "src/App.test.tsx",
-    "src/__mocks__/tauri.ts",
-    "src-tauri/src/only_test.rs",
-    "src-tauri/src/only_test/deep.rs",
-  ]);
+  assert.deepEqual(left, ["src-tauri/src/only_test.rs", "src-tauri/src/only_test/deep.rs"]);
   assert.doesNotMatch(shipped["src-tauri/src/lib.rs"], /fetch/);
   assert.match(shipped["src-tauri/src/lib.rs"], /fn last/);
+  writeFileSync(
+    join(folder, "src-tauri/src/main.rs"),
+    '#[cfg(test)] mod net;\n#[path = "net.rs"]\nmod real;',
+  );
+  assert.throws(() => readShipped(folder), /not understood/);
 });
 
 test("every package counts, declared or only imported", () => {
   const files = {
     "src/x.ts":
-      'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";',
+      'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";\nimport a from "./a"; import { b } from "same-line"; const c = require("old");',
   };
   const cargo =
     '[dependencies]\nserde = "1"\n[dependencies.big-one]\nversion = "1"\n[build-dependencies]\ntool = "1"\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n';
-  assert.deepEqual(dependencyNames('{"dependencies":{"react":"1"}}', cargo, files), [
+  const page =
+    '{"dependencies":{"react":"npm:preact@10","b":"npm:@c/d@1"},"optionalDependencies":{"tracker":"1"},"devDependencies":{"tool":"1"}}';
+  assert.deepEqual(dependencyNames(page, cargo, files), [
     "react",
+    "preact",
+    "b",
+    "@c/d",
+    "tracker",
     "hidden",
     "side",
     "@hidden/two",
+    "same-line",
+    "old",
     "serde",
     "big-one",
     "libc",
@@ -154,6 +172,8 @@ test("a dependency counts however Cargo.toml writes it", () => {
     'dependencies = { a = "1" }',
     'dependencies.a = "1"',
     "[dependencies.a.b]",
+    `target.'cfg(target_os = "macos")'.dependencies.curl = "1"`,
+    "[target]\nx = { dependencies = {} }",
   ]) {
     assert.throws(() => names(cargo), /not understood/, cargo);
   }

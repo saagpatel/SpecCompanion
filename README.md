@@ -54,7 +54,7 @@ pnpm tauri dev
 
 ## Verification
 
-The performance, UI, desktop and Lighthouse CI workflows all use Node 24 and pnpm 11.5.2.
+Shared performance CI workflows use Node 22. UI, desktop and Lighthouse CI use Node 24. All use pnpm 11.5.2.
 
 Use the repository root, Node 22.19+ (22.x) or 24+ and pnpm 11.5.2, plus Rust and
 [Tauri platform prerequisites](https://tauri.app/start/prerequisites/). Install

@@ -152,6 +152,24 @@ export function readShipped(root) {
   return files;
 }
 
+/** What a script imports, in every way that names it: import, export, import() and require(). */
+function importedBy(file, text) {
+  const found = [];
+  const visit = (node) => {
+    const isCall =
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        node.expression.getText() === "require");
+    const from = isCall
+      ? node.arguments[0]
+      : (node.moduleSpecifier ?? node.moduleReference?.expression ?? node.argument?.literal);
+    if (from && ts.isStringLiteralLike(from)) found.push(from.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  return found;
+}
+
 /** Direct dependencies that ship: declared ones, and any other the page imports. */
 export function dependencyNames(packageJson, cargoToml, files = {}) {
   const names = [];
@@ -164,8 +182,8 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
   }
   for (const [file, text] of Object.entries(files)) {
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
-    for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles) {
-      const name = fileName.match(/^(?:@[\w.-]+\/)?\w[\w.-]*/)?.[0];
+    for (const from of importedBy(file, text)) {
+      const name = from.match(/^(?:@[\w.-]+\/)?\w[\w.-]*/)?.[0];
       if (name) names.push(name);
     }
   }

@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { dependencyNames, readShipped, shippedCode } from "./shipped.mjs";
+
+const squeeze = (text) => text.replace(/\s/g, "");
+
+test("comments and tests do not count", () => {
+  for (const [file, text, left] of [
+    ["x.ts", "a // see https://docs.example.com and fetch(x)\nb", "ab"],
+    ["x.tsx", "<p>{/* fetch(u) */}{a}</p>; /* new WebSocket(u)\n */ b", "<p>{}{a}</p>;b"],
+    ["x.rs", 'a /// See https://docs.rs/git2\nb /* c /* d */ don"t e */ f', "abf"],
+    ["x.ts", "/** @see //docs.example.com */ fetch(u);", "fetch(u);"],
+    [
+      "x.ts",
+      "/** @see {@link Foo} // old\n * @param // x */ function f(a) { b(a) }",
+      "functionf(a){b(a)}",
+    ],
+    ["x.css", "a{} /* https://docs.example.com */ b{}", "a{}b{}"],
+    ["x.html", "<!-- https://docs.example.com --><p>", "<p>"],
+    [
+      "x.html",
+      '<!--><script src="a"></script><!-- <script>b</script> -->',
+      '<scriptsrc="a"></script>',
+    ],
+    ["x.plist", '<!DOCTYPE plist PUBLIC "x" "http://www.apple.com/x.dtd"><plist>', "<plist>"],
+    ["x.rs", "#[cfg(test)] mod tests {}\nfn a() { b() }", "fna(){b()}"],
+    ["x.rs", 'mod a { #[cfg(test)] mod t { fn x() { "}" } }\n fn c() {} }', "moda{fnc(){}}"],
+    ["x.rs", "#[cfg(test)]\n#[allow(x)]\npub(crate) fn a() { send() }\nfn b() {}", "fnb(){}"],
+    ["x.rs", "#[cfg(test)]\nuse a::B;\nfn c() {}", "#[cfg(test)]usea::B;fnc(){}"],
+  ]) {
+    assert.equal(squeeze(shippedCode(file, text)), left, text);
+  }
+});
+
+test("a mark on a part of something hides nothing behind it", () => {
+  const sends = 'impl Backend { fn a() { Command::new("curl") } }';
+  for (const code of [
+    `enum Backend { Real, #[cfg(test)] Fake }\n${sends}`,
+    `struct Backend { #[cfg(test)] fake: bool, }\n${sends}`,
+    `fn b() { C { #[cfg(test)] fake, } }\n${sends}`,
+    `fn b() { match x { #[cfg(test)] Fake => 1, _ => { 2 } } }\n${sends}`,
+    `enum E { A(#[cfg(test)] fn(u8), u8) }\n${sends}`,
+    `struct F(#[cfg(test)] unsafe fn(), u8);\n${sends}`,
+  ]) {
+    assert.equal(shippedCode("x.rs", code), code);
+  }
+});
+
+test("nothing hides behind what only looks like a comment", () => {
+  for (const [file, code] of [
+    ["x.ts", 'const a = "//"; fetch(u)'],
+    ["x.ts", "const a = `/*`; fetch(u)"],
+    ["x.ts", 'const h = u.replace(/^https?:\\/\\//, ""); await fetch(h);'],
+    ["x.ts", 'const b = u.replace(/\\/*$/, ""); await fetch(b); const c = "*/";'],
+    ["x.ts", 'const c = s.replace(/`/g, ""); const d = `https://x.example.com`;'],
+    ["x.ts", "const e = `${`//`}`; fetch(v)"],
+    ["x.tsx", "const p = <p>See https://x.example.com {fetch(u)}</p>;"],
+    ["x.tsx", "const p = <p>// {fetch(u)}</p>;"],
+    ["x.rs", 'let a = \'"\'; send("https://x.example.com")'],
+    ["x.rs", 'let a = r#"/* " "#; b()'],
+    ["x.rs", 'let a = br"\\"; b("//")'],
+    ["x.rs", "fn f<'a>(x: &'a str) { g(\"//\") }"],
+    ["x.rs", 'let a = cr#"/* " "#; b()'],
+    ["x.rs", `let a = ['\u{1F600}','"']; send("//x.example.com")`],
+    ["x.json", '{"a": "https://x.example.com"}'],
+    ["x.css", 'a{content:"/*"} b{background:url(https://x.example.com)} c{content:"*/"}'],
+    ["x.css", "a{background:url(/*)} b{background:url(https://x.example.com/*/)}"],
+    ["x.css", "a{background:url(a\\)/*)} b{background:url(//x.example.com)} /*"],
+    ["x.html", "<title><!--</title><script src=x></script><title>--></title>"],
+    ["x.html", "<noscript><!--</noscript><img src=//x.example.com><textarea>--></textarea>"],
+    ["x.svg", '<!DOCTYPE svg [<!ENTITY a SYSTEM "https://x.example.com">]><svg/>'],
+    ["x.html", '<script>a = "<!--"; fetch(u); b = "-->"</script>'],
+    ["x.html", '<p title="<!--"><script src="//x.example.com"></script><p title="-->">'],
+    ["x.svg", "<![CDATA[<!--]]><image href='//x.example.com'/><![CDATA[-->]]>"],
+  ]) {
+    assert.equal(shippedCode(file, code), code);
+  }
+});
+
+test("only files that do not ship are left out", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "outbound-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const files = {
+    "index.html": "a",
+    "public/smoke.test.js": "ships",
+    "public/__mocks__/a.js": "ships",
+    "src/App.tsx": 'import "./lib/send.spec";',
+    "src/lib/send.spec.ts": "ships",
+    "src/__mocks__/tauri.ts": "ships",
+    "src-tauri/build.rs": "ships",
+    "src-tauri/Info.plist": "ships",
+    "src-tauri/capabilities/default.json": "{}",
+    "src-tauri/tauri.conf.json": "{}",
+    "src-tauri/tauri.macos.conf.json": "{}",
+    "src-tauri/tauri.linux.conf.json5": "{}",
+    "src-tauri/tauri.app-store.conf.json": "{}",
+    "src-tauri/permissions/own.toml": "ships",
+    "src-tauri/src/main.rs": "#[cfg(test)] mod shared;",
+    "src-tauri/src/shared.rs": "ships",
+    "public/a.svg": "ships",
+    "src/a.css": "ships",
+    "src-tauri/src/lib.rs":
+      "// #[cfg(test)] mod utils;\nmod utils;\nmod shared;\n#[cfg(test)]\nmod only_test;\n#[cfg(test)]\nmod net;\n#[cfg(not(test))]\nmod net;\n#[cfg(test)]\nmod tests {\n    fetch(u);\n}\nfn last() {}\n",
+    "src-tauri/src/utils.rs": "ships",
+    "src-tauri/src/net.rs": "ships",
+    "src-tauri/src/only_test.rs": "x",
+    "src-tauri/src/only_test/deep.rs": "x",
+  };
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(folder, name)), { recursive: true });
+    writeFileSync(join(folder, name), text);
+  }
+  const shipped = readShipped(folder);
+  const left = Object.keys(files).filter((name) => !(name in shipped));
+  assert.deepEqual(left, ["src-tauri/src/only_test.rs", "src-tauri/src/only_test/deep.rs"]);
+  assert.doesNotMatch(shipped["src-tauri/src/lib.rs"], /fetch/);
+  assert.match(shipped["src-tauri/src/lib.rs"], /fn last/);
+  writeFileSync(
+    join(folder, "src-tauri/src/main.rs"),
+    '#[cfg(test)] mod net;\n#[path = "net.rs"]\nmod real;',
+  );
+  assert.throws(() => readShipped(folder), /not understood/);
+});
+
+test("every package counts, declared or only imported", () => {
+  const files = {
+    "src/x.ts":
+      'import {\n  a,\n} from "hidden/sub";\nimport "side";\nawait import("@hidden/two");\nexport * from "./own";\nimport a from "./a"; import { b } from "same-line"; const c = require("old");',
+  };
+  const cargo =
+    '[dependencies]\nserde = "1"\n[dependencies.big-one]\nversion = "1"\n[build-dependencies]\ntool = "1"\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n';
+  const page =
+    '{"dependencies":{"react":"npm:preact@10","b":"npm:@c/d@1"},"optionalDependencies":{"tracker":"1"},"devDependencies":{"tool":"1"}}';
+  assert.deepEqual(dependencyNames(page, cargo, files), [
+    "react",
+    "preact",
+    "b",
+    "@c/d",
+    "tracker",
+    "hidden",
+    "side",
+    "@hidden/two",
+    "same-line",
+    "old",
+    "serde",
+    "big-one",
+    "libc",
+  ]);
+});
+
+test("a dependency counts however Cargo.toml writes it", () => {
+  const names = (cargo) => dependencyNames("{}", cargo);
+  for (const [cargo, wanted] of [
+    ['[dependencies] # shipped\na = "1" # one\n"b-c" = "1"\nd.version = "1"', ["a", "b-c", "d"]],
+    ['["dependencies"]\na = "1"\n[[bin]]\nname = "x"', ["a"]],
+    ['[ dependencies . "a-b" ] # [x]\nversion = "1"', ["a-b"]],
+    ["[target.'cfg(any(unix, windows))'.dependencies] # x\na = \"1\"", ["a"]],
+    ['[dependencies]\nfine = { version = "1", package = "git2" }', ["fine", "git2"]],
+    ['[dependencies.fine]\npackage = "git2"', ["fine", "git2"]],
+    [
+      '[dev-dependencies]\na = { package = "b" }\n[target.x.build-dependencies.c]\nversion = "1"',
+      [],
+    ],
+    ['[package]\ndescription = "Reads dependencies" # dependencies', []],
+  ]) {
+    assert.deepEqual(names(cargo), wanted, cargo);
+  }
+  for (const cargo of [
+    'dependencies = { a = "1" }',
+    'dependencies.a = "1"',
+    "[dependencies.a.b]",
+    `target.'cfg(target_os = "macos")'.dependencies.curl = "1"`,
+    "[target]\nx = { dependencies = {} }",
+  ]) {
+    assert.throws(() => names(cargo), /not understood/, cargo);
+  }
+});

@@ -487,7 +487,11 @@ fn score_detects_a_real_failure_in_a_temporary_crate_copy() {
             let captured = fs::read_to_string(project.join("results.txt")).unwrap_or_default();
             assert_eq!(
                 document.statuses[0].badge,
-                if broken { Badge::Broken } else { Badge::Proven },
+                if broken {
+                    Badge::Broken
+                } else {
+                    Badge::Unproven
+                },
                 "{command}: reasons {:?}, tests {:?}; captured results head:\n{}",
                 document.statuses[0].reasons,
                 document.statuses[0].tests,

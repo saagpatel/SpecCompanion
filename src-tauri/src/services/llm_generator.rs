@@ -41,17 +41,8 @@ pub async fn generate_test_with_llm(
     requirement: &Requirement,
     framework: &str,
 ) -> Result<String, AppError> {
-    let prompt = build_prompt(requirement, framework);
-
     let client = client()?;
-    let request = ClaudeRequest {
-        model: "claude-sonnet-4-6".to_string(),
-        max_tokens: 2048,
-        messages: vec![Message {
-            role: "user".to_string(),
-            content: prompt,
-        }],
-    };
+    let request = claude_request(requirement, framework);
 
     let response = client
         .post("https://api.anthropic.com/v1/messages")
@@ -82,6 +73,18 @@ pub async fn generate_test_with_llm(
     // Extract code block if wrapped in markdown
     let code = extract_code_block(&test_code).unwrap_or(test_code);
     Ok(code)
+}
+
+/// Everything the body of a request holds.
+fn claude_request(requirement: &Requirement, framework: &str) -> ClaudeRequest {
+    ClaudeRequest {
+        model: "claude-sonnet-4-6".to_string(),
+        max_tokens: 2048,
+        messages: vec![Message {
+            role: "user".to_string(),
+            content: build_prompt(requirement, framework),
+        }],
+    }
 }
 
 fn build_prompt(requirement: &Requirement, framework: &str) -> String {
@@ -146,6 +149,47 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    /// Settings tells people what a request holds. Change that text first, then this one.
+    #[test]
+    fn a_request_holds_what_settings_says_and_no_more() {
+        let requirement = Requirement {
+            id: "ID".into(),
+            spec_id: "NOT-SENT-1".into(),
+            section: "SECTION".into(),
+            description: "DESCRIPTION".into(),
+            req_type: "TYPE".into(),
+            priority: "PRIORITY".into(),
+            content_fingerprint: "NOT-SENT-2".into(),
+            source_line_start: 1,
+            source_line_end: 2,
+        };
+        let prompt = r#"Generate a test for the following requirement. Output ONLY the test code, no explanations.
+
+Requirement: DESCRIPTION
+Requirement-ID: ID
+Section: SECTION
+Type: TYPE
+Priority: PRIORITY
+
+Test framework: pytest (Python testing framework). Use class/def test_ patterns with assert statements.
+
+Generate a comprehensive test that:
+1. Has clear arrange/act/assert structure
+2. Includes meaningful assertions (not just placeholders)
+3. Has an exact traceability comment `Requirement-ID: ID`
+4. Covers the main happy path and at least one edge case
+5. Uses realistic mock data where needed"#;
+
+        assert_eq!(
+            serde_json::to_value(claude_request(&requirement, "pytest")).unwrap(),
+            serde_json::json!({
+                "model": "claude-sonnet-4-6",
+                "max_tokens": 2048,
+                "messages": [{ "role": "user", "content": prompt }],
+            })
+        );
+    }
 
     #[tokio::test]
     async fn the_key_does_not_follow_a_redirect() {

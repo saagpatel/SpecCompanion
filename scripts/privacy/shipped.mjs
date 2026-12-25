@@ -1,5 +1,5 @@
 // Reads the source that ends up in the app: without comments, without the tests in Rust files.
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
@@ -12,19 +12,19 @@ const SHIPPED = [
 ];
 const SHIPPED_FILES = ["index.html", "src-tauri/build.rs", "src-tauri/Info.plist"];
 export const TAURI_CONFIG = /^(tauri(\.[\w-]+)?\.conf\.json5?|Tauri(\.[\w-]+)?\.toml)$/;
-const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json5?|html|css|svg|plist|toml)$/;
+const TEXT_FILE = /\.(rs|[cm]?[jt]sx?|json5?|html?|s?css|svg|plist|toml|txt|md)$/i;
+const PICTURE_OR_FONT = /\.(png|jpe?g|gif|webp|ico|icns|woff2?)$|\/\.DS_Store$/i;
 
-function walk(root, path, out = []) {
-  let stat;
-  try {
-    stat = statSync(join(root, path));
-  } catch {
-    return out;
-  }
+/** The files to read. It stops at a kind it does not know, rather than pass over it. */
+function walk(root, path) {
+  const stat = statSync(join(root, path), { throwIfNoEntry: false });
+  if (!stat) return [];
   if (stat.isDirectory()) {
-    for (const name of readdirSync(join(root, path))) walk(root, `${path}/${name}`, out);
-  } else if (TEXT_FILE.test(path)) out.push(path);
-  return out;
+    return readdirSync(join(root, path)).flatMap((name) => walk(root, `${path}/${name}`));
+  }
+  if (PICTURE_OR_FONT.test(path)) return [];
+  if (!TEXT_FILE.test(path)) throw new Error(`${path}: this check cannot read this kind of file`);
+  return [path];
 }
 
 /** TypeScript's own reader decides, so an expression such as /\/\// is not taken for a comment. */
@@ -110,15 +110,22 @@ const PAGE_COMMENT =
   /(<(script|style|title|textarea|noscript|iframe|xmp|noembed|noframes)\b[\s\S]*?(?:<\/\2\s*>|$)|<!\[CDATA\[[\s\S]*?\]\]>|<\w(?:"[^"]*"|'[^']*'|[^"'>])*>)|<!--(?:-?>|[\s\S]*?--!?>)|<!DOCTYPE[^>[]*>/gi;
 
 export function shippedCode(file, text) {
-  if (file.endsWith(".rs")) return rustWithoutTests(text);
-  if (/\.[cm]?[jt]sx?$/.test(file)) return scriptWithoutComments(file, text);
-  if (file.endsWith(".css")) return text.replace(CSS_COMMENT, (_, kept) => kept ?? " ");
-  if (/\.(html|svg|plist)$/.test(file)) return text.replace(PAGE_COMMENT, (_, kept) => kept ?? " ");
+  if (/\.rs$/i.test(file)) return rustWithoutTests(text);
+  if (/\.[cm]?[jt]sx?$/i.test(file)) return scriptWithoutComments(file, text);
+  if (/\.css$/i.test(file)) return text.replace(CSS_COMMENT, (_, kept) => kept ?? " ");
+  if (/\.(html?|svg|plist)$/i.test(file))
+    return text.replace(PAGE_COMMENT, (_, kept) => kept ?? " ");
   return text;
 }
 
+// Each of these could put other code in place of a package.
+const NOT_READ = ["Cargo.toml", ".cargo", "src-tauri/.cargo", ".pnpmfile.cjs", ".pnpmfile.mjs"];
+
 /** The shipped source without comments and tests, by path. */
 export function readShipped(root) {
+  for (const path of NOT_READ) {
+    if (existsSync(join(root, path))) throw new Error(`${path}: this check does not read this`);
+  }
   const config = readdirSync(join(root, "src-tauri")).filter((name) => TAURI_CONFIG.test(name));
   const paths = [...SHIPPED, ...SHIPPED_FILES, ...config.map((name) => `src-tauri/${name}`)];
   const files = {};
@@ -129,6 +136,8 @@ export function readShipped(root) {
     // Then the name of a module no longer says which file it is.
     if (file.endsWith(".rs") && /#\s*!?\s*\[[^\]]*\bpath\s*=/.test(text))
       throw new Error(`${file}: a module with its own path is not understood`);
+    if (file.endsWith(".rs") && /\binclude!\s*[([{]/.test(text))
+      throw new Error(`${file}: code taken in with include! is not understood`);
   }
   // The compiler leaves out a module when every line that declares it is marked as a test,
   // in main.rs and in lib.rs.
@@ -170,6 +179,9 @@ function importedBy(file, text) {
   return found;
 }
 
+/** A version, not an address, a folder or another package. */
+const PLAIN_VERSION = /^[\^~<>=]*\s*\d[\w.+-]*$/;
+
 /** Direct dependencies that ship: declared ones, and any other the page imports. */
 export function dependencyNames(packageJson, cargoToml, files = {}) {
   const names = [];
@@ -179,6 +191,8 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
     // What ships is the package behind a changed name.
     const real = String(version).match(/^npm:((?:@[\w.-]+\/)?[\w.-]+)/)?.[1];
     if (real) names.push(real);
+    else if (!PLAIN_VERSION.test(version))
+      throw new Error(`package.json: the source of ${name} is not understood: ${version}`);
   }
   for (const [file, text] of Object.entries(files)) {
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
@@ -196,6 +210,8 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
       .replace(/["']([\w-]+)["'](?=\s*[\].=])/g, "$1")
       .trim();
     const table = line.match(/^\[+\s*(.*?)\s*\]+$/)?.[1];
+    if (/^(patch|replace)\b/.test(table ?? line))
+      throw new Error(`Cargo.toml: a package put in place of another is not understood: ${typed}`);
     if (table !== undefined) {
       const found = table.match(/(?:^|\.)\s*dependencies(?:\s*\.\s*([\w-]+))?$/);
       place = !found ? "elsewhere" : found[1] ? "one" : "list";
@@ -208,6 +224,8 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
     // What ships is the package behind a changed name.
     const renamed = line.match(/\bpackage\s*=\s*["']([\w-]+)["']/)?.[1];
     if (renamed && place !== "elsewhere") names.push(renamed);
+    if (place !== "elsewhere" && /(^|[^\w-])(git|path|registry)\s*=/.test(line))
+      throw new Error(`Cargo.toml: the source of a package is not understood: ${typed}`);
     // Better to stop than to miss something.
     if (
       place === "elsewhere" &&
@@ -216,4 +234,24 @@ export function dependencyNames(packageJson, cargoToml, files = {}) {
       throw new Error(`Cargo.toml: this line about dependencies is not understood: ${typed}`);
   }
   return [...new Set(names)];
+}
+
+/** Stops where pnpm is told to take other code than the name of a package says. */
+export function refuseReplacements(packageJson, workspace) {
+  const stop = (where, what) => {
+    throw new Error(`${where}: this may put one package in place of another: ${what}`);
+  };
+  const { pnpm, resolutions, overrides } = JSON.parse(packageJson);
+  if (pnpm ?? resolutions ?? overrides) stop("package.json", "pnpm, resolutions or overrides");
+  let part = "";
+  for (const line of workspace.split("\n")) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    if (/^\S/.test(line)) {
+      part = line.trim();
+      if (part !== "overrides:" && part !== "allowBuilds:") stop("pnpm-workspace.yaml", part);
+    } else if (part === "overrides:") {
+      const version = line.match(/^\s+(?:"[^"]+"|[\w.-]+):\s+"?([^"#]+?)"?\s*(?:#.*)?$/)?.[1];
+      if (!PLAIN_VERSION.test(version ?? "")) stop("pnpm-workspace.yaml", line.trim());
+    }
+  }
 }

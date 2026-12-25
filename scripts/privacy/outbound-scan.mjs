@@ -28,18 +28,23 @@ const PAGE_RULES = ["default-src", "form-action", "base-uri"];
 export const WAYS_OUT = {
   networkCalls: [
     /\breqwest\b/g,
+    // The app's own client(), wherever it is taken, and any other. Not a property or a path.
+    /\bclient\b(?!["']|=\{)/g,
+    /\bClient(Builder)?::/g,
     /\.send\s*\(\s*\)/g,
     /\b(ureq|hyper|isahc|surf|tungstenite|tokio_tungstenite)::/g,
-    /\b(TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b/g,
+    /\b(Tcp(Stream|Listener|Socket)|UdpSocket|ToSocketAddrs|lookup_host)\b/g,
     /\b(RemoteCallbacks|(Fetch|Push)Options|RepoBuilder|find_remote|remote_anonymous)\b/g,
-    /\bRepository::clone\w*|\bsubmodules?\s*\(|\.clone_recurse\b/g,
+    /\.remote\w*\s*\(|\bRemote::|\bcreate_detached\w*/g,
+    /\bRepository::clone\w*|\b(find_)?submodules?\s*\(|\.clone_recurse\b/g,
     /(?<![\w.]|\bfn |\bfunction )(window\.|globalThis\.|self\.)?fetch(\(|\?\.)|\{\s*fetch\s*[,}]/g,
     /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
     /\baxios\b/g,
     /@tauri-apps\/plugin-(http|websocket|upload)\b/g,
   ],
   programs: [
-    /\bCommand::new\b/g,
+    // Every mention, so another name for it does not hide it.
+    /\bCommand\b/g,
     /\bsidecar\b/g,
     /\b(ShellExt|tauri_plugin_shell)\b|\.shell\s*\(\s*\)|plugin:shell|@tauri-apps\/plugin-shell/g,
   ],
@@ -112,6 +117,9 @@ function argument(text, start) {
   return text.slice(start, end - 1).trim();
 }
 
+// How a request is doing. Asking that starts none.
+const ONLY_ASKS = "(?!\\s*\\.\\s*(?:is(?:Pending|Idle|Error|Success)|error|data|status)\\b)";
+
 const count = (text, pattern) => [...text.matchAll(pattern)].length;
 
 /** One plain sentence for each place that does not match the record. */
@@ -149,8 +157,10 @@ export function findUndeclared({ outbound, files, dependencies }) {
     }
 
     // A request goes to exactly the address on record, not to one that can be configured.
-    const sends = /\breqwest\b|\.send\s*\(\s*\)/.test(text);
-    const requests = [...text.matchAll(/\.post\s*\(/g)]
+    const sends = /\breqwest\b|\bclient\s*\(|\.send\s*\(\s*\)/.test(text);
+    const requests = [
+      ...text.matchAll(/\.(?:get|post|put|patch|delete|head|request|execute)\s*\(/g),
+    ]
       .filter(() => sends)
       .map((m) => argument(text, m.index + m[0].length));
     const listed = audit.requests[file] ?? [];
@@ -159,7 +169,7 @@ export function findUndeclared({ outbound, files, dependencies }) {
         `${file} sends to ${requests.join(" and ") || "nothing"}, the record says ${listed.join(" and ") || "nothing"}`,
       );
     }
-    const clients = sends ? count(text, /\bClient::(new|builder|default)\s*\(/g) : 0;
+    const clients = count(text, /\bClient(Builder)?::(new|builder|default)\b/g);
     if (
       clients !==
       count(text, /\.redirect\s*\(\s*(?:reqwest::)?redirect::Policy::none\(\)\s*,?\s*\)/g)
@@ -172,10 +182,10 @@ export function findUndeclared({ outbound, files, dependencies }) {
 
   for (const [name, listed] of Object.entries(audit.senders)) {
     for (const [file, text] of source) {
-      const uses = count(text, new RegExp(`\\b${name}\\b`, "g"));
+      const uses = count(text, new RegExp(`\\b(?:${name})\\b${ONLY_ASKS}`, "g"));
       if (uses !== (listed[file] ?? 0)) {
         problems.push(
-          `${file} mentions ${name}, which leads to a request, ${uses} time(s); the record says ${listed[file] ?? 0}`,
+          `${file} mentions ${name}, which leads to a request or a test run, ${uses} time(s); the record says ${listed[file] ?? 0}`,
         );
       }
     }

@@ -14,10 +14,10 @@
     },
     "networkCalls": {
       "src-tauri/src/errors.rs": 1,
-      "src-tauri/src/services/llm_generator.rs": 4
+      "src-tauri/src/services/llm_generator.rs": 9
     },
     "programs": {
-      "src-tauri/src/services/test_runner.rs": 4
+      "src-tauri/src/services/test_runner.rs": 9
     },
     "links": {
       "src/components/layout/ErrorBoundary.tsx": 1,
@@ -40,8 +40,24 @@
       "generateTests": {
         "src/lib/api.ts": 1,
         "src/hooks/useTestGeneration.ts": 1,
-        "src/components/test/TestGenerationPanel.tsx": 8
+        "src/components/test/TestGenerationPanel.tsx": 2
       },
+      "execute_tests": {
+        "src-tauri/src/commands/test_exec.rs": 1,
+        "src-tauri/src/lib.rs": 1,
+        "src/lib/api.ts": 2
+      },
+      "run_\\w+_test\\w*": {
+        "src-tauri/src/services/test_runner.rs": 12,
+        "src-tauri/src/commands/test_exec.rs": 4
+      },
+      "executeTests": {
+        "src/lib/api.ts": 1,
+        "src/hooks/useTestExecution.ts": 1,
+        "src/pages/TestExecution.tsx": 2
+      },
+      "useExecuteTests": { "src/hooks/useTestExecution.ts": 1, "src/pages/TestExecution.tsx": 2 },
+      "handleExecute": { "src/pages/TestExecution.tsx": 2 },
       "handleGenerate": {
         "src/components/test/TestGenerationPanel.tsx": 2
       }
@@ -82,8 +98,11 @@
       "src-tauri/src/navigation.rs": [".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"],
       "src/components/spec/SpecViewer.tsx": ["img: ({ alt }) =>", "[Picture not loaded"],
       "src-tauri/src/services/llm_generator.rs": [
-        "let client = client()?;",
-        "build_prompt(requirement, framework)"
+        "content: build_prompt(requirement, framework)",
+        "pub async fn generate_test_with_llm( api_key: &str, requirement: &Requirement, framework: &str, ) -> Result<String, AppError> { let client = client()?; let request = claude_request(requirement, framework); let response = client .post(\"https://api.anthropic.com/v1/messages\") .header(\"x-api-key\", api_key) .header(\"anthropic-version\", \"2023-06-01\") .header(\"content-type\", \"application/json\") .json(&request) .send() .await?;"
+      ],
+      "src-tauri/src/commands/test_gen.rs": [
+        "let mut requirements = Vec::new(); for req_id in &request.requirement_ids { requirements.push(queries::get_requirement_for_project( &conn, req_id, &request.project_id, )?); } (codebase_path, requirements) }; let symbols = if request.mode == \"llm\" { Vec::new() } else { codebase_scanner::scan_codebase(&codebase_path, &settings.scan_exclusions)? }; let mut generated_tests = Vec::new(); for req in &requirements { let code = match request.mode.as_str() { \"llm\" => { llm_generator::generate_test_with_llm(&settings.api_key, req, &request.framework) .await?"
       ],
       "index.html": ["http-equiv=\"x-dns-prefetch-control\" content=\"off\""]
     }

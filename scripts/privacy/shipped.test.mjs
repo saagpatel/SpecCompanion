@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { dependencyNames, readShipped, shippedCode } from "./shipped.mjs";
+import { dependencyNames, readShipped, refuseReplacements, shippedCode } from "./shipped.mjs";
 
 const squeeze = (text) => text.replace(/\s/g, "");
 
@@ -20,6 +20,7 @@ test("comments and tests do not count", () => {
     ],
     ["x.css", "a{} /* https://docs.example.com */ b{}", "a{}b{}"],
     ["x.html", "<!-- https://docs.example.com --><p>", "<p>"],
+    ["x.htm", "<!-- https://docs.example.com --><p>", "<p>"],
     [
       "x.html",
       '<!--><script src="a"></script><!-- <script>b</script> -->',
@@ -74,6 +75,7 @@ test("nothing hides behind what only looks like a comment", () => {
     ["x.svg", '<!DOCTYPE svg [<!ENTITY a SYSTEM "https://x.example.com">]><svg/>'],
     ["x.html", '<script>a = "<!--"; fetch(u); b = "-->"</script>'],
     ["x.html", '<p title="<!--"><script src="//x.example.com"></script><p title="-->">'],
+    ["x.scss", "$a: '//x.example.com'; // @import"],
     ["x.svg", "<![CDATA[<!--]]><image href='//x.example.com'/><![CDATA[-->]]>"],
   ]) {
     assert.equal(shippedCode(file, code), code);
@@ -102,6 +104,9 @@ test("only files that do not ship are left out", (t) => {
     "src-tauri/src/shared.rs": "ships",
     "public/a.svg": "ships",
     "src/a.css": "ships",
+    "src/a.scss": "ships",
+    "public/old.htm": "ships",
+    "public/OLD.HTML": "ships",
     "src-tauri/src/lib.rs":
       "// #[cfg(test)] mod utils;\nmod utils;\nmod shared;\n#[cfg(test)]\nmod only_test;\n#[cfg(test)]\nmod net;\n#[cfg(not(test))]\nmod net;\n#[cfg(test)]\nmod tests {\n    fetch(u);\n}\nfn last() {}\n",
     "src-tauri/src/utils.rs": "ships",
@@ -123,6 +128,29 @@ test("only files that do not ship are left out", (t) => {
     '#[cfg(test)] mod net;\n#[path = "net.rs"]\nmod real;',
   );
   assert.throws(() => readShipped(folder), /not understood/);
+  writeFileSync(join(folder, "src-tauri/src/main.rs"), 'include!("../sender.inc");');
+  assert.throws(() => readShipped(folder), /include! is not understood/);
+  writeFileSync(join(folder, "src-tauri/src/main.rs"), 'include_str!("x.json");');
+  readShipped(folder);
+});
+
+test("a file it cannot read stops it, a picture does not", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "outbound-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  mkdirSync(join(folder, "public"));
+  mkdirSync(join(folder, "src-tauri"));
+  for (const name of ["a.png", "b.woff2"]) writeFileSync(join(folder, "public", name), "");
+  assert.deepEqual(readShipped(folder), {});
+  for (const name of ["public/sender.wasm", "public/a.pdf", "public/plain"]) {
+    writeFileSync(join(folder, name), "");
+    assert.throws(() => readShipped(folder), /cannot read this kind/, name);
+    rmSync(join(folder, name));
+  }
+  for (const name of ["Cargo.toml", ".cargo", "src-tauri/.cargo", ".pnpmfile.cjs"]) {
+    writeFileSync(join(folder, name), "");
+    assert.throws(() => readShipped(folder), /does not read this/, name);
+    rmSync(join(folder, name));
+  }
 });
 
 test("every package counts, declared or only imported", () => {
@@ -176,7 +204,44 @@ test("a dependency counts however Cargo.toml writes it", () => {
     "[dependencies.a.b]",
     `target.'cfg(target_os = "macos")'.dependencies.curl = "1"`,
     "[target]\nx = { dependencies = {} }",
+    '[patch.crates-io]\nreqwest = { git = "https://x.example.com/r" }',
+    '["patch"."https://github.com/a/b"]\nc = { path = "../c" }',
+    'patch.crates-io.reqwest = { path = "../r" }',
+    '[replace]\n"reqwest:0.12.0" = { path = "../r" }',
+    '[dependencies]\nreqwest = { git = "https://x.example.com/r" }',
+    '[dependencies.reqwest]\npath = "../r"',
   ]) {
     assert.throws(() => names(cargo), /not understood/, cargo);
+  }
+});
+
+test("a package put in place of another stops it", () => {
+  const plain =
+    'allowBuilds:\n  esbuild: true\n# why\noverrides:\n  "a@^7": 7.1.2\n  b: ^1.2.3 # c\n';
+  refuseReplacements("{}", plain);
+  for (const line of [
+    "  react: npm:other@1",
+    '  "react": "npm:other@1"',
+    "  react: link:../other",
+    "  react: file:../other",
+    "  react: https://x.example.com/r.tgz",
+    "  react: github:a/b",
+    "  react: $other",
+    "  ? react",
+    "patchedDependencies:",
+    "overrides: { react: npm:other@1 }",
+  ]) {
+    assert.throws(() => refuseReplacements("{}", plain + line), /in place of another/, line);
+  }
+  for (const page of [
+    '{"pnpm":{"overrides":{"a":"npm:b@1"}}}',
+    '{"resolutions":{"a":"npm:b@1"}}',
+    '{"overrides":{"a":"npm:b@1"}}',
+  ]) {
+    assert.throws(() => refuseReplacements(page, plain), /in place of another/, page);
+  }
+  for (const from of ["github:a/b", "file:../b", "https://x.example.com/b.tgz"]) {
+    const page = JSON.stringify({ dependencies: { b: from } });
+    assert.throws(() => dependencyNames(page, ""), /source of b is not understood/, from);
   }
 });

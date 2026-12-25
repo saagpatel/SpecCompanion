@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { WAYS_OUT, findUndeclared } from "./outbound-scan.mjs";
-import { dependencyNames, readShipped } from "./shipped.mjs";
+import { dependencyNames, readShipped, refuseReplacements } from "./shipped.mjs";
 
 const root = join(import.meta.dirname, "../..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -27,6 +27,7 @@ const adding = (file, text) =>
   problems(({ files }) => (files[file] = `${files[file] ?? ""}\n${text}`));
 
 test("the app does only what the record says", () => {
+  refuseReplacements(read("package.json"), read("pnpm-workspace.yaml"));
   assert.equal(problems(), "");
 });
 
@@ -34,6 +35,12 @@ test("the app does only what the record says", () => {
 const SAMPLES = {
   networkCalls: [
     ["use reqwest::Client;", "Http(#[from] reqwest::Error)"],
+    [
+      "crate::services::llm_generator::client()?.execute(r)",
+      "use llm_generator::client as c;",
+      "client.execute(r)",
+    ],
+    ["Client::new()", "ClientBuilder::new()"],
     ["request.send().await", "x\n  .send( )"],
     [
       "ureq::get(u)",
@@ -47,6 +54,8 @@ const SAMPLES = {
       "TcpStream::connect(a)",
       "TcpListener::bind(a)",
       "UdpSocket::bind(a)",
+      "TcpSocket::new_v4()",
+      "tokio::net::lookup_host(a)",
       "use std::net::ToSocketAddrs;",
     ],
     [
@@ -58,9 +67,16 @@ const SAMPLES = {
       "RepoBuilder::new()",
     ],
     [
+      'repo.remote("x", u)',
+      'repo.remote_with_fetch("x", u, f)',
+      "git2::Remote::create_detached(u)",
+      "create_detached(u)",
+    ],
+    [
       "Repository::clone(u, p)",
       "Repository::clone_recurse(u, p)",
       "for m in repo.submodules() {",
+      'repo.find_submodule("x")',
       "b.clone_recurse(u)",
     ],
     [
@@ -88,7 +104,11 @@ const SAMPLES = {
     ],
   ],
   programs: [
-    ['Command::new("git")', "std::process::Command::new(p)"],
+    [
+      'Command::new("git")',
+      "std::process::Command::new(p)",
+      "use std::process::Command as Program;",
+    ],
     ['sidecar("x")'],
     [
       "use tauri_plugin_shell::init;",
@@ -185,7 +205,13 @@ test("a request goes to the address on record and to no other", () => {
     /sends to std::env/,
   );
   assert.match(instead("settings.endpoint"), /sends to settings\.endpoint/);
-  assert.match(adding(SENDER, 'c.post("https://api.anthropic.com/v1/files")'), /sends to .* and /);
+  for (const verb of ["post", "put", "patch", "request", "execute"]) {
+    assert.match(adding(SENDER, `c.${verb}(other)`), /sends to .* and other/, verb);
+  }
+  assert.match(
+    adding("src-tauri/src/upload.rs", "client()?.put(address).body(spec)"),
+    /upload\.rs sends to address/,
+  );
 });
 
 test("a client that follows redirects is noticed", () => {
@@ -195,6 +221,10 @@ test("a client that follows redirects is noticed", () => {
   assert.match(without, /follows redirects/);
   assert.match(
     adding("src-tauri/src/utils.rs", "Client::new(); r.send()"),
+    /utils\.rs has a client that follows/,
+  );
+  assert.match(
+    adding("src-tauri/src/utils.rs", "ClientBuilder::new()"),
     /utils\.rs has a client that follows/,
   );
 });
@@ -211,6 +241,13 @@ test("a new place that leads to a request is noticed", () => {
       "src/components/test/TestGenerationPanel.tsx",
       "useEffect(() => { handleGenerate(); }, [selected]);",
     ],
+    ["src/components/test/TestGenerationPanel.tsx", "const { mutate } = generateTests;"],
+    ["src-tauri/src/commands/spec.rs", "super::test_exec::execute_tests(a, b, c, d).await"],
+    ["src-tauri/src/commands/spec.rs", "test_runner::run_jest_test(file, folder)"],
+    ["src/pages/SpecView.tsx", "void api.executeTests(id, ids)"],
+    ["src/pages/SpecView.tsx", "const run = useExecuteTests(id);"],
+    ["src/pages/TestExecution.tsx", "executeTests.mutate(all)"],
+    ["src/pages/TestExecution.tsx", "useEffect(handleExecute, []);"],
   ]) {
     assert.match(adding(file, text), new RegExp(`${file}.*leads to a request`), text);
   }
@@ -296,6 +333,13 @@ test("the app's own limits have to stay", () => {
     ["src/components/spec/SpecViewer.tsx", "img: ({ alt })", "b: ({ alt })"],
     [SENDER, "build_prompt(requirement, framework)", "build_prompt(requirement, framework, code)"],
     [SENDER, "let client = client()?;", "let client = other()?;"],
+    [SENDER, "        .json(&request)", "        .query(&spec)\n        .json(&request)"],
+    [SENDER, "claude_request(requirement, framework)", "claude_request(&more, framework)"],
+    [
+      "src-tauri/src/commands/test_gen.rs",
+      "    let mut generated_tests = Vec::new();",
+      "    let requirements = with_code(requirements);\n    let mut generated_tests = Vec::new();",
+    ],
     ["index.html", 'content="off"', 'content="on"'],
   ]) {
     const without = problems(({ files }) => {
@@ -312,8 +356,10 @@ test("ordinary code raises no alarm", () => {
     ["src-tauri/src/utils.rs", 'let location = 3; run("install.sh"); let x = "log.info";'],
     [
       "src-tauri/src/utils.rs",
-      "pub fn fetch(id: i64) {} \n db.fetch(1); queue.post(message); Client::new()",
+      "pub fn fetch(id: i64) {} \n db.fetch(1); queue.post(message); conn.execute(sql)",
     ],
+    ["src/components/test/TestGenerationPanel.tsx", "generateTests.isPending && <Busy />"],
+    ["src/App.tsx", 'import "x/client"; <Provider client={a} />'],
     ["src/App.tsx", 'query.refetch(); "Could not fetch (offline)"; <a href={`#${id}`}>'],
   ]) {
     assert.equal(adding(file, code), "", code);

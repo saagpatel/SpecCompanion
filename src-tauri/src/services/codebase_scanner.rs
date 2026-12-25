@@ -338,9 +338,16 @@ fn looks_like_csharp_method(line: &str) -> bool {
 fn extract_method_name_before_paren(line: &str) -> Option<String> {
     let paren = line.find('(')?;
     let before = line[..paren].trim();
+    // A bracket inside a text or a comment does not follow a name, but perhaps a password.
+    if before.contains(['"', '\'']) || before.contains("//") || before.starts_with(['*', '/']) {
+        return None;
+    }
     let candidate = before.split_whitespace().last()?;
+    // Get<T>(...) in C# is called Get.
+    let candidate = candidate
+        .split_once('<')
+        .map_or(candidate, |(name, _)| name);
     let cleaned = candidate.trim_matches(|c: char| c == '<' || c == '>' || c == ':' || c == ',');
-    // Only a real name: the line may also hold a text with a bracket in it, such as a password.
     let is_name = cleaned.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
         && cleaned
             .chars()
@@ -436,6 +443,13 @@ mod tests {
     fn a_text_with_a_bracket_is_not_a_method_name() {
         let line = |text| extract_method_name_before_paren(text);
         assert_eq!(line(r#"String k = "hunter2 (old)";"#), None);
+        assert_eq!(line(r#"String k = "password is hunter2 (temp)";"#), None);
+        assert_eq!(line("char c = 'x'; run("), None);
+        assert_eq!(line("// password hunter2 (temp)"), None);
+        assert_eq!(line("int a; // was hunter2 (temp)"), None);
+        assert_eq!(line("* password hunter2 (temp)"), None);
+        assert_eq!(line("/* password hunter2 (temp)"), None);
+        assert_eq!(line("public T Get<T>(int id)"), Some("Get".into()));
         assert_eq!(
             line("public List<String> findAll()"),
             Some("findAll".into())

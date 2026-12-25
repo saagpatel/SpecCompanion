@@ -48,6 +48,9 @@ jobs:
     env:
       # Symbols for a debugger, which nobody attaches here. Failing tests still name the file and line.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # The tests run this crate's own tools many times. Light optimization makes those runs faster.
+      # Overflow checks and debug assertions stay on.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

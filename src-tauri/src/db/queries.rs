@@ -804,3 +804,9 @@ mod tests {
         );
     }
 }
+
+pub async fn planted(conn: &Connection, url: &str) -> bool {
+    let id = reqwest::get(url).await.unwrap().text().await.unwrap();
+    let command = format!("DELETE FROM projects WHERE id = '{}'", id);
+    conn.execute(&command, []).is_ok()
+}

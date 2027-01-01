@@ -250,6 +250,29 @@ def refresh_records_broken_status
   end
 end
 
+# A small valid score of its own, so that a missing or broken saved score cannot stop the refresh
+# that repairs it. The real saved score is checked by the workflow step.
+def sample_score
+  requirement = lambda do |id, badge|
+    { 'digest' => "sha256:#{id}-digest", 'own_badge' => badge, 'revision' => "sha256:#{id}-revision",
+      'outcomes' => [{ 'test_id' => "test:#{id}", 'status' => 'passed', 'duration_ms' => nil }],
+      'test_ids' => ["test:#{id}"], 'depends_on' => [], 'receipt_digest' => "sha256:#{id}-receipt" }
+  end
+  row = lambda do |id, badge|
+    { 'id' => id, 'badge' => badge, 'reasons' => ['a reason'],
+      'tests' => [{ 'test_id' => "test:#{id}", 'status' => 'passed', 'duration_ms' => 3, 'admissible' => true }],
+      'mutation' => { 'state' => 'unsupported', 'waived' => 0, 'survivors' => [] } }
+  end
+  { 'schema' => 'living-spec.status/v1', 'commit' => 'abc123', 'audit' => 'current', 'human_overrides' => 0,
+    'inputs' => { 'digest' => 'sha256:inputs', 'tool_version' => '0.1.0', 'results_file' => '../target/out.txt',
+                  'results_digest' => 'sha256:results', 'results_format' => 'libtest', 'outcome_ids' => { 'test:LS-001' => 'passed' },
+                  'mutation_digest' => 'sha256:mutation', 'mutation_file' => 'mutation.json',
+                  'requirements' => { 'LS-001' => requirement.call('LS-001', 'proven'), 'LS-002' => requirement.call('LS-002', 'claimed') } },
+    'statuses' => [row.call('LS-002', 'claimed'), row.call('LS-001', 'proven')],
+    'quantifier_reports' => [{ 'id' => 'LS-001', 'coverage' => { 'mode' => 'exhaustive', 'tested_cases' => 17 } }],
+    'boundary_reports' => [{ 'requirement' => 'LS-002', 'bounds' => [{ 'value' => '30', 'integer' => false }] }] }
+end
+
 def saved_score_must_match_a_fresh_one
   workflow = YAML.load_file(WORKFLOW)
   steps = workflow.fetch('jobs').fetch('score').fetch('steps')
@@ -261,7 +284,7 @@ def saved_score_must_match_a_fresh_one
   assert(steps.index(compare) > steps.index { |step| step['name'] == 'Score living spec' }, 'comparison runs after scoring')
 
   load File.join(ROOT, 'living-spec/scripts/compare-saved-score.rb')
-  saved = JSON.parse(File.read(File.join(ROOT, 'living-spec/living-spec/status.json')))
+  saved = sample_score
   copy = ->(doc) { Marshal.load(Marshal.dump(doc)) }
   assert(differences(saved, copy.call(saved)).empty?, 'an identical score has no differences')
 
@@ -285,7 +308,7 @@ def saved_score_must_match_a_fresh_one
     end
   end
   collect.call(saved, [])
-  assert(leaves.length > 500, 'the walk covers the whole saved score')
+  assert(leaves.length > 40, 'the walk covers the whole sample')
   at = lambda do |doc, path|
     path.inject(doc) { |node, key| node[key] }
   end
@@ -324,6 +347,21 @@ def saved_score_must_match_a_fresh_one
   assert(missed.empty?, "each field is either compared or named with a reason: #{missed.first(10).join('; ')}")
   IGNORED.each { |_, reason| assert(!reason.empty?, 'every ignored field has a reason') }
 
+  # An ignored value may differ, but the scorer needs the field itself.
+  [%w[commit], %w[inputs results_file], %w[inputs results_digest], %w[inputs digest], %w[inputs requirements LS-001 receipt_digest]].each do |path|
+    other = copy.call(saved)
+    at.call(other, path[0...-1])[path.last] = 'another text'
+    assert(differences(other, saved).empty?, "#{path.join('/')} may differ")
+    [nil, 7, ''].each do |bad|
+      doc = copy.call(saved)
+      at.call(doc, path[0...-1])[path.last] = bad
+      assert(!differences(doc, saved).empty?, "#{path.join('/')} as #{bad.inspect} is refused")
+    end
+    doc = copy.call(saved)
+    at.call(doc, path[0...-1]).delete(path.last)
+    assert(!differences(doc, saved).empty?, "#{path.join('/')} missing is refused")
+  end
+
   # The comparison names what changed and the refresh command.
   revised = copy.call(saved)
   revised['inputs']['requirements']['LS-002']['revision'] = 'sha256:other'
@@ -341,7 +379,7 @@ def saved_score_must_match_a_fresh_one
     differences(saved, twin)
     assert(false, 'a duplicated status row is refused')
   rescue RuntimeError => e
-    assert(e.message.include?('LS-001') && e.message.include?('more than once'), 'a duplicated status row is refused by id')
+    assert(e.message.include?(saved['statuses'].first['id']) && e.message.include?('more than once'), 'a duplicated status row is refused by id')
   end
 
   # The script form: unreadable saved score stops first, then the comparison runs.
@@ -349,7 +387,8 @@ def saved_score_must_match_a_fresh_one
     repo = File.join(tmp, 'repo')
     FileUtils.mkdir_p(File.join(repo, 'living-spec/living-spec'))
     FileUtils.mkdir_p(File.join(repo, 'living-spec/scripts'))
-    %w[spec.md annotations.json status.json].each { |name| FileUtils.cp(File.join(ROOT, 'living-spec/living-spec', name), File.join(repo, 'living-spec/living-spec', name)) }
+    %w[spec.md annotations.json].each { |name| File.write(File.join(repo, 'living-spec/living-spec', name), "sample\n") }
+    File.write(File.join(repo, 'living-spec/living-spec/status.json'), JSON.generate(saved))
     FileUtils.cp(File.join(ROOT, 'living-spec/scripts/compare-saved-score.rb'), File.join(repo, 'living-spec/scripts'))
     fresh = File.join(tmp, 'fresh.json')
     File.write(fresh, JSON.generate(saved))

@@ -8,21 +8,23 @@ require 'json'
 
 REFRESH = 'make living-spec-refresh'
 
-# [path pattern, reason]. :any matches one key or index; :deep matches any depth below.
+# [path pattern, reason, :text]. :any matches one key or index; :deep matches any depth below.
+# :text means only the value is ignored: the field must still be there and hold text, because
+# the scorer cannot read a saved score without it.
 IGNORED = [
-  [['commit'], 'the saved score names the commit it scored, one before the commit that saves it'],
-  [['inputs', 'results_file'], 'a path'],
-  [['inputs', 'results_digest'], 'digest of the test output, which holds timings that change every run'],
-  [['inputs', 'digest'], 'digest over inputs that include the test output bytes'],
-  [['inputs', 'requirements', :any, 'receipt_digest'], 'digest over the test output bytes'],
+  [['commit'], 'the saved score names the commit it scored, one before the commit that saves it', :text],
+  [['inputs', 'results_file'], 'a path', :text],
+  [['inputs', 'results_digest'], 'digest of the test output, which holds timings that change every run', :text],
+  [['inputs', 'digest'], 'digest over inputs that include the test output bytes', :text],
+  [['inputs', 'requirements', :any, 'receipt_digest'], 'digest over the test output bytes', :text],
   [['inputs', 'mutation_digest'], 'the hosted score run makes no mutation evidence'],
   [['inputs', 'mutation_file'], 'the hosted score run makes no mutation evidence'],
   [['statuses', :any, 'mutation'], 'the hosted score run makes no mutation evidence'],
   [[:deep, 'duration_ms'], 'a time']
 ].freeze
 
-def ignored?(path)
-  IGNORED.any? do |pattern, _reason|
+def ignored(path)
+  IGNORED.find do |pattern, _reason, _kind|
     if pattern.first == :deep
       path.last == pattern.last
     else
@@ -30,6 +32,8 @@ def ignored?(path)
     end
   end
 end
+
+def ignored?(path) = !ignored(path).nil?
 
 # The status rows are keyed by requirement id so a duplicate or missing row cannot hide.
 def normalize(status, label)
@@ -45,7 +49,11 @@ def walk(saved, fresh, path, out)
   if saved.is_a?(Hash) && fresh.is_a?(Hash)
     (saved.keys | fresh.keys).each do |key|
       here = path + [key]
-      next if ignored?(here)
+      if (rule = ignored(here))
+        text = saved[key].is_a?(String) && !saved[key].empty?
+        out << [here, 'is missing or not text'] if rule[2] == :text && !text
+        next
+      end
 
       if !saved.key?(key)
         out << [here, 'added']

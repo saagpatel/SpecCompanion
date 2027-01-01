@@ -7,20 +7,29 @@
 #   APPLE_SIGNING_IDENTITY  the name of a "Developer ID Application" certificate in the keychain
 #   APPLE_API_ISSUER        the App Store Connect issuer id
 #   APPLE_API_KEY           the App Store Connect key id
-#   APPLE_API_KEY_PATH      the path to that key's .p8 file
+#   APPLE_API_KEY_PATH      the path to that key's .p8 file (made absolute here)
 #
-# It builds from a fresh export of the committed files in a private temporary folder, so neither
-# an ignored file in this checkout nor anything left by an earlier build can reach the app.
+# It pins the commit once, exports that commit into a private folder and runs every helper from
+# that export, so nothing in this checkout (switched branches, ignored files, edited helpers) can
+# change what is built. One lock keeps two releases from running at once, and the disk image
+# stays in this run's private folder until its checksum is made.
 # Output goes to src-tauri/target/release-artifacts/: the disk image, its checksum and the sample.
 set -euo pipefail
-
-root=$(cd "$(dirname "$0")/.." && pwd)
-cd "$root"
 
 fail() {
   echo "release-mac: $*" >&2
   exit 1
 }
+
+# The key path is resolved before any change of folder, because the build runs elsewhere.
+if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+  [[ -f "$APPLE_API_KEY_PATH" ]] || fail "APPLE_API_KEY_PATH does not point to a file"
+  key_directory=$(cd "$(dirname "$APPLE_API_KEY_PATH")" && pwd -P)
+  export APPLE_API_KEY_PATH="$key_directory/$(basename "$APPLE_API_KEY_PATH")"
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
 
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "this builds for Apple silicon and must run on an Apple silicon Mac"
 
@@ -34,26 +43,42 @@ for name in APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_
 done
 [[ -f "$APPLE_API_KEY_PATH" ]] || fail "APPLE_API_KEY_PATH does not point to a file"
 
-# Resolve the commit once. Every step below gets this full sha and none reads HEAD or the
-# working tree again, so the signed app, the sample and the printed source name the same commit.
-commit=$(git rev-parse --verify "HEAD^{commit}") || fail "cannot resolve HEAD"
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "unexpected commit id"
-version=$(git show "$commit:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
-echo "Building Spec Companion $version from $commit"
+# One release at a time. mkdir is atomic, so it is the lock.
+mkdir -p "$root/src-tauri/target"
+lock="$root/src-tauri/target/release.lock"
+mkdir "$lock" 2>/dev/null || fail "another release run is in progress. If none is, remove $lock and try again."
 
-# Emptied first, then built from the committed files only.
-rm -rf src-tauri/target/release-build
-bash scripts/release/build-from-archive.sh "$root/src-tauri/target/release-build" "$commit"
-
-dmg=$(bash scripts/release/select-dmg.sh "$root/src-tauri/target/release-build/bundle/dmg" "$version")
-
-# Check the app inside the disk image that will be published, not a separate copy of it.
-mount_point=$(mktemp -d)
+stage=""
+mount_point=""
 cleanup() {
-  hdiutil detach "$mount_point" -quiet 2>/dev/null || true
-  rmdir "$mount_point" 2>/dev/null || true
+  if [[ -n "$mount_point" ]]; then
+    hdiutil detach "$mount_point" -quiet 2>/dev/null || true
+  fi
+  if [[ -n "$stage" ]]; then
+    case "$stage" in
+      */spec-companion-release.*) rm -rf "$stage" ;;
+    esac
+  fi
+  rmdir "$lock" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+# Pin the commit, then read nothing else from this checkout.
+commit=$(git rev-parse --verify "HEAD^{commit}") || fail "cannot resolve HEAD"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "unexpected commit id"
+stage=$(mktemp -d "${TMPDIR:-/tmp}/spec-companion-release.XXXXXX")
+mkdir "$stage/src" "$stage/out"
+git archive --format=tar "$commit" | tar -x -C "$stage/src"
+release_tools="$stage/src/scripts/release"
+
+version=$(node -p 'require(process.argv[1]).version' "$stage/src/package.json")
+echo "Building Spec Companion $version from $commit"
+
+bash "$release_tools/build-in-stage.sh" "$stage/src" "$stage/build"
+dmg=$(bash "$release_tools/select-dmg.sh" "$stage/build/bundle/dmg" "$version")
+
+# Check the app inside the disk image that will be published, not a separate copy of it.
+mount_point=$(mktemp -d "${TMPDIR:-/tmp}/spec-companion-mount.XXXXXX")
 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_point" -quiet
 app="$mount_point/Spec Companion.app"
 [[ -d "$app" ]] || fail "the disk image does not hold Spec Companion.app"
@@ -67,19 +92,21 @@ spctl -a -vv "$app"
 echo "Checking Apple's approval ticket"
 xcrun stapler validate "$app"
 
-rm -rf src-tauri/target/release-artifacts
-mkdir -p src-tauri/target/release-artifacts
-out="$root/src-tauri/target/release-artifacts"
-cp "$dmg" "$out/"
-(cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+# The image is copied into this run's private folder and its checksum made there.
+image_name=$(basename "$dmg")
+cp "$dmg" "$stage/out/$image_name"
+(cd "$stage/out" && shasum -a 256 "$image_name" > "$image_name.sha256")
+bash "$release_tools/make-sample-zip.sh" "$stage/src" "$stage/out/spec-companion-sample.zip"
 
-# The sample is a tiny Python project made from committed files only.
-bash scripts/release/make-sample-zip.sh "$out/spec-companion-sample.zip" "$commit"
+# Publish from the private folder (still under the lock).
+rm -rf "$root/src-tauri/target/release-artifacts"
+mkdir -p "$root/src-tauri/target/release-artifacts"
+cp "$stage/out/"* "$root/src-tauri/target/release-artifacts/"
 
 echo
 echo "Done. Version $version, commit $commit:"
-ls -l "$out"
-cat "$out/$(basename "$dmg").sha256"
+ls -l "$root/src-tauri/target/release-artifacts"
+cat "$root/src-tauri/target/release-artifacts/$image_name.sha256"
 echo
 echo "To tag exactly this commit (a step for you, not run here):"
 echo "  git tag -a v$version $commit -m \"Spec Companion $version\""

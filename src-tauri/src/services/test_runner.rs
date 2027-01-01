@@ -554,19 +554,63 @@ fn join_output(handle: Option<std::thread::JoinHandle<(Vec<u8>, bool)>>) -> (Str
 }
 
 fn find_allowed_python(project_root: &Path) -> Option<PathBuf> {
-    for directory in safe_path_entries(project_root) {
+    pick_python(
+        &safe_path_entries(project_root),
+        project_root,
+        Path::new("/usr/bin/python3"),
+        &|| {
+            if cfg!(target_os = "macos") {
+                selected_developer_directory(
+                    Path::new("/usr/bin/xcode-select"),
+                    Duration::from_secs(2),
+                )
+            } else {
+                None
+            }
+        },
+    )
+}
+
+/// Picks a Python from the search folders, in order. Apple's stub (`stub`) is the last choice
+/// whenever it might not work: if the selected developer folder is known to hold no python3 it
+/// is refused, if it is known to hold one the stub is used where it stands, and if that cannot
+/// be found out (`None`) the stub is only remembered, the search goes on, and it is used if
+/// nothing else exists, so an uncertain answer never refuses a run.
+fn pick_python(
+    directories: &[PathBuf],
+    project_root: &Path,
+    stub: &Path,
+    selection: &dyn Fn() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let stub = std::fs::canonicalize(stub).unwrap_or_else(|_| stub.to_path_buf());
+    let mut fallback: Option<PathBuf> = None;
+    for directory in directories {
         for name in ["python3", "python"] {
             let candidate = directory.join(name);
-            if candidate.is_file() {
-                if let Ok(canonical) = std::fs::canonicalize(candidate) {
-                    if !canonical.starts_with(project_root) && !is_apple_python_stub(&canonical) {
-                        return Some(canonical);
-                    }
+            if !candidate.is_file() {
+                continue;
+            }
+            let Ok(canonical) = std::fs::canonicalize(candidate) else {
+                continue;
+            };
+            if canonical.starts_with(project_root) {
+                continue;
+            }
+            if canonical != stub {
+                return Some(canonical);
+            }
+            match selection() {
+                Some(selected) if selected.join("usr/bin/python3").is_file() => {
+                    return Some(canonical)
+                }
+                Some(_) => {}
+                None => {
+                    fallback.get_or_insert(canonical);
                 }
             }
         }
     }
-    None
+    fallback
 }
 
 fn resolve_python(
@@ -774,26 +818,6 @@ fn normalize_developer_directory(path: PathBuf) -> PathBuf {
     } else {
         path
     }
-}
-
-/// `/usr/bin/python3` is a stub that opens an install prompt when the selected developer folder
-/// holds no python3. It is refused only when that is known. If the selection cannot be read
-/// (`None`), the answer is unknown and Python is allowed to try.
-fn python_stub_without_tools(candidate: &Path, selected: Option<&Path>) -> bool {
-    candidate == Path::new("/usr/bin/python3")
-        && selected.is_some_and(|directory| !directory.join("usr/bin/python3").is_file())
-}
-
-fn is_apple_python_stub(candidate: &Path) -> bool {
-    cfg!(target_os = "macos")
-        && python_stub_without_tools(
-            candidate,
-            selected_developer_directory(
-                Path::new("/usr/bin/xcode-select"),
-                Duration::from_secs(2),
-            )
-            .as_deref(),
-        )
 }
 
 const PYTHON_MISSING: &str = "Python 3 was not found. Install it from python.org or with Homebrew, or run xcode-select --install in Terminal for Apple's command line tools, then run the check again.";
@@ -1306,26 +1330,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn python_stub_is_refused_only_when_the_selection_is_known_to_lack_python() {
-        let fixture = Fixture::new();
-        let stub = Path::new("/usr/bin/python3");
-        // Unknown selection: let Python try.
-        assert!(!python_stub_without_tools(stub, None));
-        // Known selection without python3: refuse.
-        assert!(python_stub_without_tools(stub, Some(&fixture.root)));
-        // Full Xcode selected with no standalone command line tools: allow.
-        let xcode = fixture.root.join("Xcode.app/Contents/Developer");
-        fs::create_dir_all(xcode.join("usr/bin")).expect("xcode");
-        fs::write(xcode.join("usr/bin/python3"), "").expect("python");
-        assert!(!python_stub_without_tools(stub, Some(&xcode)));
-        assert!(!python_stub_without_tools(
-            Path::new("/opt/homebrew/bin/python3"),
-            Some(&fixture.root)
-        ));
-    }
-
     #[test]
     fn developer_directory_accepts_an_xcode_app_bundle() {
         assert_eq!(
@@ -1337,6 +1341,103 @@ mod tests {
                 "/Applications/Xcode.app/Contents/Developer"
             )),
             PathBuf::from("/Applications/Xcode.app/Contents/Developer")
+        );
+    }
+
+    // Finder's short PATH puts Apple's /usr/bin first; installed Pythons are in the folders
+    // the app adds after it.
+    #[cfg(unix)]
+    struct PythonFolders {
+        usr_bin: PathBuf,
+        local_bin: PathBuf,
+        project: PathBuf,
+    }
+
+    #[cfg(unix)]
+    fn python_folders(fixture: &Fixture, stub: bool, installed: bool) -> PythonFolders {
+        let base = fs::canonicalize(&fixture.root).expect("base");
+        let usr_bin = base.join("usr-bin");
+        let local_bin = base.join("usr-local-bin");
+        let project = base.join("project");
+        fs::create_dir_all(&project).expect("project");
+        fs::create_dir_all(&usr_bin).expect("usr bin");
+        fs::create_dir_all(&local_bin).expect("local bin");
+        if stub {
+            stand_in(&usr_bin, "python3", "exit 1");
+        }
+        if installed {
+            stand_in(&local_bin, "python3", "exit 0");
+        }
+        PythonFolders {
+            usr_bin,
+            local_bin,
+            project,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_python_beats_the_stub_when_the_developer_selection_cannot_be_read() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, true);
+        let stub = folders.usr_bin.join("python3");
+        // A failing xcode-select stand-in: the answer is unknown.
+        let failing = stand_in(&fixture.root, "xcode-select-fails", "exit 2");
+        let unknown = || selected_developer_directory(&failing, Duration::from_secs(2));
+        assert_eq!(unknown(), None);
+        let chosen = pick_python(
+            &[folders.usr_bin.clone(), folders.local_bin.clone()],
+            &folders.project,
+            &stub,
+            &unknown,
+        );
+        assert_eq!(chosen, Some(folders.local_bin.join("python3")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stub_is_still_tried_when_nothing_else_exists_and_the_answer_is_unknown() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, false);
+        let stub = folders.usr_bin.join("python3");
+        let chosen = pick_python(
+            &[folders.usr_bin.clone(), folders.local_bin.clone()],
+            &folders.project,
+            &stub,
+            &|| None,
+        );
+        assert_eq!(chosen, Some(stub));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stub_known_to_lack_tools_is_refused_and_a_known_good_one_keeps_its_place() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, true);
+        let stub = folders.usr_bin.join("python3");
+        let dirs = [folders.usr_bin.clone(), folders.local_bin.clone()];
+        let empty = fixture.root.join("empty-developer-dir");
+        fs::create_dir_all(&empty).expect("empty");
+        assert_eq!(
+            pick_python(&dirs, &folders.project, &stub, &|| Some(empty.clone())),
+            Some(folders.local_bin.join("python3"))
+        );
+        let only_stub = python_folders(&Fixture::new(), true, false);
+        assert_eq!(
+            pick_python(
+                &[only_stub.usr_bin.clone()],
+                &only_stub.project,
+                &only_stub.usr_bin.join("python3"),
+                &|| Some(empty.clone())
+            ),
+            None
+        );
+        let xcode = fixture.root.join("Xcode.app/Contents/Developer");
+        fs::create_dir_all(xcode.join("usr/bin")).expect("xcode");
+        fs::write(xcode.join("usr/bin/python3"), "").expect("python");
+        assert_eq!(
+            pick_python(&dirs, &folders.project, &stub, &|| Some(xcode.clone())),
+            Some(stub)
         );
     }
 }

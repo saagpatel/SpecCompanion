@@ -10,9 +10,26 @@ REFRESH = 'make living-spec-refresh'
 def fingerprint(path)
   status = JSON.parse(File.read(path))
   inputs = status.fetch('inputs')
-  badges = status.fetch('statuses').to_h { |entry| [entry.fetch('id'), entry.fetch('badge')] }
+  rows = status.fetch('statuses')
+  ids = rows.map { |entry| entry.fetch('id') }
+  duplicates = ids.tally.select { |_, count| count > 1 }.keys.sort
+  raise "#{path} lists #{duplicates.join(', ')} more than once in its status rows" unless duplicates.empty?
+
+  input_ids = inputs.fetch('requirements').keys
+  unless ids.sort == input_ids.sort
+    odd = ((ids - input_ids) | (input_ids - ids)).sort
+    raise "#{path} status rows and inputs disagree about #{odd.join(', ')}"
+  end
+
+  by_id = rows.to_h { |entry| [entry.fetch('id'), entry] }
   requirements = inputs.fetch('requirements').to_h do |id, entry|
-    [id, { 'revision' => entry.fetch('revision'), 'tests' => entry.fetch('test_ids').sort, 'badge' => badges.fetch(id) }]
+    row = by_id.fetch(id)
+    [id, {
+      'revision' => entry.fetch('revision'),
+      'tests' => entry.fetch('test_ids').sort,
+      'shown_tests' => row.fetch('tests').map { |test| test.fetch('test_id') }.sort,
+      'badge' => row.fetch('badge')
+    }]
   end
   { 'tool_version' => inputs.fetch('tool_version'), 'requirements' => requirements }
 end
@@ -31,6 +48,7 @@ def differences(saved, fresh)
     now = fresh_reqs[id]
     found << "#{id}: requirement text changed" if old['revision'] != now['revision']
     found << "#{id}: linked tests changed" if old['tests'] != now['tests']
+    found << "#{id}: tests shown in the report changed" if old['shown_tests'] != now['shown_tests']
     found << "#{id}: badge was #{old['badge']}, now #{now['badge']}" if old['badge'] != now['badge']
   end
   found

@@ -264,7 +264,7 @@ def saved_score_must_match_a_fresh_one
   script = File.join(ROOT, 'living-spec/scripts/compare-saved-score.rb')
   Dir.mktmpdir('living-spec-compare-regression') do |tmp|
     entry = lambda do |revision, tests, badge|
-      [{ 'revision' => revision, 'test_ids' => tests }, { 'badge' => badge }]
+      [{ 'revision' => revision, 'test_ids' => tests }, { 'badge' => badge, 'tests' => tests.map { |id| { 'test_id' => id } } }]
     end
     build = lambda do |requirements, tool: '0.1.0', commit: 'a', extra: {}|
       {
@@ -304,6 +304,17 @@ def saved_score_must_match_a_fresh_one
       assert(out.include?(expected), "#{name} says what changed: #{out}")
       assert(out.include?('make living-spec-refresh'), "#{name} names the refresh command")
     end
+    # Tampering with only the saved status rows must be caught, and must name the row.
+    code, out = run.call(write.call('extra-row.json', build.call(base.merge('LS-999' => entry.call('r9', %w[t9], 'proven')).tap { |h| h }).tap { |s| s['inputs']['requirements'].delete('LS-999') }), saved)
+    assert(code == 1 && out.include?('LS-999') && out.include?('make living-spec-refresh'), 'a saved status row with no input entry is refused by id')
+    twin = build.call(base)
+    twin['statuses'].unshift(twin['statuses'].first.merge('badge' => 'broken'))
+    code, out = run.call(write.call('twin.json', twin), saved)
+    assert(code == 1 && out.include?('LS-001') && out.include?('more than once'), 'a duplicated status row is refused by id')
+    shown = build.call(base)
+    shown['statuses'].first['tests'] = [{ 'test_id' => 'obsolete' }]
+    code, out = run.call(write.call('shown.json', shown), saved)
+    assert(code == 1 && out.include?('LS-001: tests shown in the report changed'), 'a changed displayed test id turns it red')
     code, out = run.call(saved, write.call('tool.json', build.call(base, tool: '0.2.0')))
     assert(code == 1 && out.include?('tool version') && out.include?('make living-spec-refresh'), 'a new tool version needs a refresh')
     code, out = run.call(saved, File.join(tmp, 'missing.json'))

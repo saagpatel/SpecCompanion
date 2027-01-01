@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const zipScript = fileURLToPath(new URL("./make-sample-zip.sh", import.meta.url));
+const exportScript = fileURLToPath(new URL("./export-commit.sh", import.meta.url));
 const dmgScript = fileURLToPath(new URL("./select-dmg.sh", import.meta.url));
 
 function tempDir() {
@@ -64,5 +65,44 @@ test("a stale disk image from another version is never selected", () => {
     assert.equal(chosen.stdout.trim(), join(dir, "Spec Companion_1.0.0_aarch64.dmg"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ignored files in the working copy are not in the exported build folder", () => {
+  const repo = tempDir();
+  const out = tempDir();
+  try {
+    mkdirSync(join(repo, "public"));
+    writeFileSync(join(repo, "public/logo.svg"), "<svg/>");
+    writeFileSync(join(repo, ".gitignore"), "*.log\n*.p8\n");
+    const git = (...args) =>
+      spawnSync("git", [
+        "-C",
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        ...args,
+      ]);
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-q", "-m", "init");
+    writeFileSync(join(repo, "public/debug.log"), "local log");
+    writeFileSync(join(repo, "public/signing.p8"), "key");
+    writeFileSync(join(repo, "untracked.txt"), "not committed");
+
+    const made = spawnSync("bash", [exportScript, out], { cwd: repo, encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    const listing = spawnSync("find", [out, "-type", "f"], { encoding: "utf8" }).stdout;
+    assert.match(listing, /public\/logo\.svg/);
+    assert.doesNotMatch(listing, /debug\.log|signing\.p8|untracked\.txt/);
+
+    const again = spawnSync("bash", [exportScript, out], { cwd: repo, encoding: "utf8" });
+    assert.equal(again.status, 1);
+    assert.match(again.stderr, /not empty/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(out, { recursive: true, force: true });
   }
 });

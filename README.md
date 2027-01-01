@@ -12,10 +12,10 @@ On an Intel Mac, Windows or Linux, build it from source (see Build from source b
 
 To try it, use the small sample project in `fixtures/dogfood/py-unittest` (the release will also carry it as `spec-companion-sample.zip`). Python evidence reaches `VERIFIED` only when the test runs in the isolated profile, and that profile needs a Python environment outside the project that you trust once:
 
-1. In Terminal, make one: `python3 -m venv ~/spec-companion-venv`.
+1. In Terminal, make one and print its full path: `python3 -m venv "$HOME/spec-companion-venv" && printf '%s\n' "$HOME/spec-companion-venv"`. The output is an absolute path such as `/Users/<your-name>/spec-companion-venv`.
 2. In the app, create a project that points at the sample folder and upload its `requirements.md` as the spec.
 3. Link the test the app finds for the requirement.
-4. On the Run Tests page, type the venv folder under External environment root, choose "macOS isolated (fail closed)" and press Trust runtime.
+4. On the Run Tests page, paste that printed path under External environment root (the app does not expand `~`), choose "macOS isolated (fail closed)" and press Trust runtime.
 5. Run the test. The requirement should come out `VERIFIED`.
 
 ### What a check needs
@@ -25,7 +25,7 @@ Spec Companion runs the tests that already exist in your project, so the tool th
 - **JavaScript or TypeScript tests** need [Node.js](https://nodejs.org) (or `brew install node`) and your project's own Jest or Vitest in its `node_modules`. Run your package manager's install in the project first.
 - **Python tests** need `python3`. A new Mac has none until you install Python from [python.org](https://www.python.org/downloads/) or Homebrew, or run `xcode-select --install` in Terminal for Apple's command line tools. `unittest` is built in. PyTest needs a Python environment that has `pytest` installed.
 
-The app looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. When Node or Python is missing it says which one. Node installed only through a version manager such as nvm, fnm or Volta is not found when the app is opened from the Dock or Finder; install it with Homebrew or from nodejs.org instead.
+The app looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. When Node or Python is missing it says which one. Node installed only through a version manager such as nvm, fnm or Volta is not found when the app is opened from the Dock or Finder; install it with Homebrew or from nodejs.org instead. The app only checks that a Node.js is installed; which `node` your project's own Jest or Vitest launcher then runs is up to that launcher, so a project that ships its own `node` may use it.
 
 ### Known limits
 

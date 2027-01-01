@@ -9,7 +9,8 @@
 #   APPLE_API_KEY           the App Store Connect key id
 #   APPLE_API_KEY_PATH      the path to that key's .p8 file
 #
-# It builds into a fresh folder of its own, so nothing left by an earlier build can be picked up.
+# It builds from a fresh export of the committed files in a private temporary folder, so neither
+# an ignored file in this checkout nor anything left by an earlier build can reach the app.
 # Output goes to src-tauri/target/release-artifacts/: the disk image, its checksum and the sample.
 set -euo pipefail
 
@@ -23,7 +24,8 @@ fail() {
 
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "this builds for Apple silicon and must run on an Apple silicon Mac"
 
-if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+status_output=$(git status --porcelain --untracked-files=all) || fail "git status failed, so the tree cannot be checked"
+if [[ -n "$status_output" ]]; then
   fail "there are uncommitted changes. Commit or remove them so the download matches a commit."
 fi
 
@@ -37,14 +39,11 @@ version=$(node -p 'require("./package.json").version')
 commit=$(git rev-parse --short HEAD)
 echo "Building Spec Companion $version from $commit"
 
-pnpm install --frozen-lockfile
-
-# A folder of its own, emptied first, whatever CARGO_TARGET_DIR says in the environment.
+# Emptied first, then built from the committed files only.
 rm -rf src-tauri/target/release-build
-export CARGO_TARGET_DIR="$root/src-tauri/target/release-build"
-pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
+bash scripts/release/build-from-archive.sh "$root/src-tauri/target/release-build"
 
-dmg=$(bash scripts/release/select-dmg.sh "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/dmg" "$version")
+dmg=$(bash scripts/release/select-dmg.sh "$root/src-tauri/target/release-build/bundle/dmg" "$version")
 
 # Check the app inside the disk image that will be published, not a separate copy of it.
 mount_point=$(mktemp -d)

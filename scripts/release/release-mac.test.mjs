@@ -61,3 +61,16 @@ test(
     }
   },
 );
+
+test("a failing git status stops the release", { skip: !onAppleSilicon }, () => {
+  const repo = makeRepo();
+  try {
+    run(repo);
+    writeFileSync(join(repo, ".git/index"), "not an index");
+    const result = spawnSync("bash", [join(repo, "scripts/release-mac.sh")], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /git status failed/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

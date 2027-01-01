@@ -256,69 +256,118 @@ def saved_score_must_match_a_fresh_one
   compare = steps.find { |step| step['name'] == 'Compare saved score' }
   assert(compare, 'workflow compares the saved score')
   assert(!compare['continue-on-error'], 'a stale saved score fails the job')
-  assert(compare.fetch('run').include?('living-spec/scripts/compare-saved-score.rb'), 'workflow delegates to the tested script')
-  assert(compare.fetch('run').include?('living-spec/living-spec/status.json'), 'workflow compares the committed status')
+  assert(compare.fetch('run').include?('living-spec/scripts/check-saved-score.sh'), 'workflow delegates to the tested script')
   assert(compare.fetch('run').include?('living-spec-score/score/spec/status.json'), 'workflow compares against the fresh isolated status')
   assert(steps.index(compare) > steps.index { |step| step['name'] == 'Score living spec' }, 'comparison runs after scoring')
 
-  script = File.join(ROOT, 'living-spec/scripts/compare-saved-score.rb')
-  Dir.mktmpdir('living-spec-compare-regression') do |tmp|
-    entry = lambda do |revision, tests, badge|
-      [{ 'revision' => revision, 'test_ids' => tests }, { 'badge' => badge, 'tests' => tests.map { |id| { 'test_id' => id } } }]
-    end
-    build = lambda do |requirements, tool: '0.1.0', commit: 'a', extra: {}|
-      {
-        'commit' => commit,
-        'inputs' => { 'tool_version' => tool, 'results_digest' => extra['digest'] || 'x',
-                      'requirements' => requirements.transform_values { |(input, _)| input.merge('outcomes' => [{ 'duration_ms' => extra['ms'] }]) } },
-        'statuses' => requirements.map { |id, (_, status)| status.merge('id' => id, 'mutation' => extra['mutation']) }
-      }
-    end
-    write = lambda do |name, status|
-      path = File.join(tmp, name)
-      File.write(path, JSON.pretty_generate(status))
-      path
-    end
-    run = lambda do |saved, fresh|
-      out, status = Open3.capture2e(RbConfig.ruby, script, saved, fresh)
-      [status.exitstatus, out]
-    end
-    base = { 'LS-001' => entry.call('r1', %w[t2 t1], 'proven'), 'LS-002' => entry.call('r2', %w[t3], 'proven') }
-    saved = write.call('saved.json', build.call(base, extra: { 'ms' => 5, 'digest' => 'one', 'mutation' => { 'state' => 'killed' } }))
+  load File.join(ROOT, 'living-spec/scripts/compare-saved-score.rb')
+  saved = JSON.parse(File.read(File.join(ROOT, 'living-spec/living-spec/status.json')))
+  copy = ->(doc) { Marshal.load(Marshal.dump(doc)) }
+  assert(differences(saved, copy.call(saved)).empty?, 'an identical score has no differences')
 
-    same_but_noisy = write.call('noisy.json', build.call({ 'LS-002' => base['LS-002'], 'LS-001' => entry.call('r1', %w[t1 t2], 'proven') }, commit: 'b', extra: { 'ms' => 90, 'digest' => 'two', 'mutation' => nil }))
-    code, out = run.call(saved, same_but_noisy)
-    assert(code.zero?, "timings, commit, result bytes and mutation fields do not matter: #{out}")
+  # Paths with a status row index are named by the row's requirement id, as the comparison names them.
+  named = lambda do |path|
+    path.each_with_index.map { |part, i| path[i - 1] == 'statuses' && part.is_a?(Integer) ? saved['statuses'][part]['id'] : part }
+  end
+  covered = ->(path) { (1..path.length).any? { |n| ignored?(named.call(path)[0, n]) } }
 
-    cases = {
-      'changed requirement' => [base.merge('LS-002' => entry.call('r9', %w[t3], 'proven')), 'LS-002: requirement text changed'],
-      'added requirement' => [base.merge('LS-003' => entry.call('r3', %w[t4], 'proven')), 'LS-003: new'],
-      'removed requirement' => [base.reject { |id, _| id == 'LS-002' }, 'LS-002: removed'],
-      'changed link' => [base.merge('LS-001' => entry.call('r1', %w[t1], 'proven')), 'LS-001: linked tests changed'],
-      'changed color' => [base.merge('LS-001' => entry.call('r1', %w[t2 t1], 'broken')), 'LS-001: badge was proven, now broken']
-    }
-    cases.each do |name, (requirements, expected)|
-      fresh = write.call("#{name.tr(' ', '-')}.json", build.call(requirements))
-      code, out = run.call(saved, fresh)
-      assert(code == 1, "#{name} turns the check red")
-      assert(out.include?(expected), "#{name} says what changed: #{out}")
-      assert(out.include?('make living-spec-refresh'), "#{name} names the refresh command")
+  leaves = []
+  hashes = []
+  collect = lambda do |node, path|
+    case node
+    when Hash
+      hashes << path
+      node.each { |key, value| collect.call(value, path + [key]) }
+    when Array
+      node.each_with_index { |value, index| collect.call(value, path + [index]) }
+    else
+      leaves << path
     end
-    # Tampering with only the saved status rows must be caught, and must name the row.
-    code, out = run.call(write.call('extra-row.json', build.call(base.merge('LS-999' => entry.call('r9', %w[t9], 'proven')).tap { |h| h }).tap { |s| s['inputs']['requirements'].delete('LS-999') }), saved)
-    assert(code == 1 && out.include?('LS-999') && out.include?('make living-spec-refresh'), 'a saved status row with no input entry is refused by id')
-    twin = build.call(base)
-    twin['statuses'].unshift(twin['statuses'].first.merge('badge' => 'broken'))
-    code, out = run.call(write.call('twin.json', twin), saved)
-    assert(code == 1 && out.include?('LS-001') && out.include?('more than once'), 'a duplicated status row is refused by id')
-    shown = build.call(base)
-    shown['statuses'].first['tests'] = [{ 'test_id' => 'obsolete' }]
-    code, out = run.call(write.call('shown.json', shown), saved)
-    assert(code == 1 && out.include?('LS-001: tests shown in the report changed'), 'a changed displayed test id turns it red')
-    code, out = run.call(saved, write.call('tool.json', build.call(base, tool: '0.2.0')))
-    assert(code == 1 && out.include?('tool version') && out.include?('make living-spec-refresh'), 'a new tool version needs a refresh')
-    code, out = run.call(saved, File.join(tmp, 'missing.json'))
-    assert(code == 1 && out.include?('make living-spec-refresh'), 'an unreadable score fails and names the refresh command')
+  end
+  collect.call(saved, [])
+  assert(leaves.length > 500, 'the walk covers the whole saved score')
+  at = lambda do |doc, path|
+    path.inject(doc) { |node, key| node[key] }
+  end
+  changed_value = lambda do |value|
+    case value
+    when String then "#{value}-changed"
+    when Integer then value + 1
+    when true, false then !value
+    else 'changed'
+    end
+  end
+
+  missed = []
+  leaves.each do |path|
+    doc = copy.call(saved)
+    parent = at.call(doc, path[0...-1])
+    parent[path.last] = changed_value.call(parent[path.last])
+    found = differences(saved, doc)
+    expected_quiet = covered.call(path)
+    missed << "changing #{named.call(path).join('/')}" if expected_quiet != found.empty?
+  end
+  hashes.each do |path|
+    next if path.empty?
+    doc = copy.call(saved)
+    parent = at.call(doc, path[0...-1])
+    next unless parent.is_a?(Hash)
+
+    parent.delete(path.last)
+    missed << "removing #{named.call(path).join('/')}" if covered.call(path) != differences(saved, doc).empty?
+  end
+  hashes.each do |path|
+    doc = copy.call(saved)
+    at.call(doc, path)['added_field_for_test'] = 1
+    missed << "adding under #{named.call(path).join('/')}" if covered.call(path + ['added_field_for_test']) != differences(saved, doc).empty?
+  end
+  assert(missed.empty?, "each field is either compared or named with a reason: #{missed.first(10).join('; ')}")
+  IGNORED.each { |_, reason| assert(!reason.empty?, 'every ignored field has a reason') }
+
+  # The comparison names what changed and the refresh command.
+  revised = copy.call(saved)
+  revised['inputs']['requirements']['LS-002']['revision'] = 'sha256:other'
+  out = differences(saved, revised)
+  assert(out.include?('LS-002: requirement text changed'), "a changed requirement is named: #{out}")
+  extra = copy.call(saved)
+  extra['inputs']['requirements']['LS-999'] = copy.call(saved['inputs']['requirements']['LS-001'])
+  assert(differences(saved, extra).any? { |line| line.include?('LS-999') }, 'an added requirement is named')
+  dropped = copy.call(saved)
+  dropped['inputs']['requirements'].delete('LS-002')
+  assert(differences(saved, dropped).any? { |line| line.include?('LS-002') }, 'a removed requirement is named')
+  twin = copy.call(saved)
+  twin['statuses'].unshift(twin['statuses'].first.merge('badge' => 'broken'))
+  begin
+    differences(saved, twin)
+    assert(false, 'a duplicated status row is refused')
+  rescue RuntimeError => e
+    assert(e.message.include?('LS-001') && e.message.include?('more than once'), 'a duplicated status row is refused by id')
+  end
+
+  # The script form: unreadable saved score stops first, then the comparison runs.
+  Dir.mktmpdir('living-spec-saved-check') do |tmp|
+    repo = File.join(tmp, 'repo')
+    FileUtils.mkdir_p(File.join(repo, 'living-spec/living-spec'))
+    FileUtils.mkdir_p(File.join(repo, 'living-spec/scripts'))
+    %w[spec.md annotations.json status.json].each { |name| FileUtils.cp(File.join(ROOT, 'living-spec/living-spec', name), File.join(repo, 'living-spec/living-spec', name)) }
+    FileUtils.cp(File.join(ROOT, 'living-spec/scripts/compare-saved-score.rb'), File.join(repo, 'living-spec/scripts'))
+    fresh = File.join(tmp, 'fresh.json')
+    File.write(fresh, JSON.generate(saved))
+    script = File.join(ROOT, 'living-spec/scripts/check-saved-score.sh')
+    fake_ok = File.join(tmp, 'cargo-ok')
+    File.write(fake_ok, "#!/bin/sh\nexit 0\n")
+    fake_bad = File.join(tmp, 'cargo-bad')
+    File.write(fake_bad, "#!/bin/sh\necho 'missing field status' >&2\nexit 1\n")
+    FileUtils.chmod(0o755, [fake_ok, fake_bad])
+    out, status = Open3.capture2e('bash', script, repo, fresh, fake_bad)
+    assert(status.exitstatus == 1 && out.include?('cannot read the saved score') && out.include?('missing field status') && out.include?('make living-spec-refresh'), "an unreadable saved score fails and names the refresh command: #{out}")
+    out, status = Open3.capture2e('bash', script, repo, fresh, fake_ok)
+    assert(status.exitstatus.zero?, "a readable matching score passes: #{out}")
+    stale = copy.call(saved)
+    stale['inputs']['requirements']['LS-001']['own_badge'] = 'broken'
+    File.write(File.join(repo, 'living-spec/living-spec/status.json'), JSON.generate(stale))
+    out, status = Open3.capture2e('bash', script, repo, fresh, fake_ok)
+    assert(status.exitstatus == 1 && out.include?('own_badge') && out.include?('make living-spec-refresh'), "a changed own_badge turns it red: #{out}")
   end
 end
 

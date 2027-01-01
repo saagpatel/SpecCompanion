@@ -109,8 +109,7 @@ jobs:
         id: saved
         if: ${{ !cancelled() && steps.score.outputs.score_ready == 'true' }}
         run: >-
-          ruby living-spec/scripts/compare-saved-score.rb
-          living-spec/living-spec/status.json
+          bash living-spec/scripts/check-saved-score.sh "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/living-spec-score/score/spec/status.json"
       - name: Record diagnostics
         if: ${{ always() }}

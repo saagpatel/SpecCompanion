@@ -145,6 +145,9 @@ pub fn run_jest_test_with_config(
     if !runner.starts_with(paths.root.join("node_modules")) {
         return Ok(blocked("The Jest executable resolves outside this project"));
     }
+    if find_in_path("node", &paths.root).is_none() {
+        return Ok(runtime_unavailable(NODE_MISSING));
+    }
     let mut command = Command::new(&runner);
     command
         .args([
@@ -178,9 +181,7 @@ fn run_pytest_test_with_runtime_config(
         Err(message) => return Ok(runtime_unavailable(&message)),
     };
     let Some(python) = python else {
-        return Ok(runtime_unavailable(
-            "Python 3 was not found on the allowlisted PATH",
-        ));
+        return Ok(runtime_unavailable(PYTHON_MISSING));
     };
     let args = vec![
         "-m".into(),
@@ -224,6 +225,9 @@ pub fn run_vitest_test_with_config(
             "The Vitest executable resolves outside this project",
         ));
     }
+    if find_in_path("node", &paths.root).is_none() {
+        return Ok(runtime_unavailable(NODE_MISSING));
+    }
     let mut command = Command::new(&runner);
     command
         .args([
@@ -266,9 +270,7 @@ fn run_unittest_test_with_runtime_config(
         Err(message) => return Ok(runtime_unavailable(&message)),
     };
     let Some(python) = python else {
-        return Ok(runtime_unavailable(
-            "Python 3 was not found on the allowlisted PATH",
-        ));
+        return Ok(runtime_unavailable(PYTHON_MISSING));
     };
     let python_path =
         std::env::join_paths([paths.root.join("src"), paths.root.clone()]).unwrap_or_default();
@@ -563,7 +565,7 @@ fn find_allowed_python(project_root: &Path) -> Option<PathBuf> {
             let candidate = directory.join(name);
             if candidate.is_file() {
                 if let Ok(canonical) = std::fs::canonicalize(candidate) {
-                    if !canonical.starts_with(project_root) {
+                    if !canonical.starts_with(project_root) && !is_apple_python_stub(&canonical) {
                         return Some(canonical);
                     }
                 }
@@ -723,15 +725,49 @@ fn safe_path(project_root: &Path, prepend: Option<&Path>) -> std::ffi::OsString 
     std::env::join_paths(entries).unwrap_or_default()
 }
 
+/// Folders that hold developer tools on a Mac. A program opened by double click gets only
+/// the system's short PATH, so Homebrew's folders are added after whatever PATH it has.
+const STANDARD_TOOL_DIRECTORIES: [&str; 4] =
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+
 fn safe_path_entries(project_root: &Path) -> Vec<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|value| {
-            std::env::split_paths(&value)
-                .filter(|entry| entry.is_absolute() && !entry.starts_with(project_root))
-                .collect()
-        })
-        .unwrap_or_default()
+    path_entries(std::env::var_os("PATH"), project_root)
 }
+
+/// Keeps the rule that a folder inside the checked project is never searched.
+fn path_entries(path: Option<std::ffi::OsString>, project_root: &Path) -> Vec<PathBuf> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let from_environment = path
+        .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let standard = STANDARD_TOOL_DIRECTORIES.iter().map(PathBuf::from);
+    for entry in from_environment.into_iter().chain(standard) {
+        if entry.is_absolute() && !entry.starts_with(project_root) && !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
+fn find_in_path(name: &str, project_root: &Path) -> Option<PathBuf> {
+    safe_path_entries(project_root)
+        .into_iter()
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// On a Mac without Apple's command line tools, /usr/bin/python3 is only a stub that opens an
+/// install prompt. It is not a Python to run tests with.
+fn is_apple_python_stub(candidate: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && candidate == Path::new("/usr/bin/python3")
+        && !Path::new("/Library/Developer/CommandLineTools/usr/bin/python3").is_file()
+        && !Path::new("/Applications/Xcode.app/Contents/Developer/usr/bin/python3").is_file()
+}
+
+const NODE_MISSING: &str =
+    "Node.js was not found. Install it from nodejs.org or with Homebrew, then run the check again.";
+const PYTHON_MISSING: &str = "Python 3 was not found. Install it from python.org or with Homebrew, or run xcode-select --install in Terminal for Apple's command line tools, then run the check again.";
 
 fn runtime_unavailable(message: &str) -> ExecutionResult {
     ExecutionResult {
@@ -1156,5 +1192,44 @@ mod tests {
             !marker.exists(),
             "descendant should be terminated with the process group"
         );
+    }
+
+    #[test]
+    fn tool_search_includes_homebrew_when_the_app_has_no_path() {
+        let entries = path_entries(None, Path::new("/work/project"));
+        assert!(entries.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(entries.iter().all(|entry| entry.is_absolute()));
+    }
+
+    #[test]
+    fn tool_search_keeps_the_given_path_first_without_repeats() {
+        let given =
+            std::env::join_paths(["/custom/bin", "/usr/local/bin", "relative/bin"]).unwrap();
+        let entries = path_entries(Some(given), Path::new("/work/project"));
+        assert_eq!(entries[0], PathBuf::from("/custom/bin"));
+        assert_eq!(entries[1], PathBuf::from("/usr/local/bin"));
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| **entry == PathBuf::from("/usr/local/bin"))
+                .count(),
+            1
+        );
+        assert!(!entries.iter().any(|entry| entry.ends_with("relative/bin")));
+    }
+
+    #[test]
+    fn tool_search_still_refuses_folders_inside_the_checked_project() {
+        let given =
+            std::env::join_paths(["/work/project/tools", "/work/project/node_modules/.bin"])
+                .unwrap();
+        let entries = path_entries(Some(given), Path::new("/work/project"));
+        assert!(entries
+            .iter()
+            .all(|entry| !entry.starts_with("/work/project")));
+        // A project that holds the standard folders themselves loses them too.
+        let inside = path_entries(None, Path::new("/opt/homebrew"));
+        assert!(!inside.contains(&PathBuf::from("/opt/homebrew/bin")));
     }
 }

@@ -69,7 +69,7 @@ export function Sidebar() {
         ))}
       </nav>
       <div className="border-border text-text-muted mt-auto hidden border-t p-4 text-xs md:block">
-        v0.1.0
+        v1.0.0
       </div>
     </aside>
   );

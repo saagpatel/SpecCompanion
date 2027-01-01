@@ -20,14 +20,20 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.goto("/");
     const broken = await page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
-      return ["primary", "primary-dark", "primary-light", "danger", "success", "warning"].filter(
-        (name) => !CSS.supports("color", root.getPropertyValue(`--color-${name}`).trim()),
-      );
+      return [
+        "primary",
+        "primary-dark",
+        "primary-light",
+        "danger",
+        "danger-dark",
+        "success",
+        "warning",
+      ].filter((name) => !CSS.supports("color", root.getPropertyValue(`--color-${name}`).trim()));
     });
     expect(broken).toEqual([]);
     await expect(page.getByRole("button", { name: "New Project" })).toHaveCSS(
       "background-color",
-      "rgb(99, 102, 241)",
+      "rgb(91, 94, 234)",
     );
   });
 }

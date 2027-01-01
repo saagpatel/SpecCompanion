@@ -178,9 +178,7 @@ fn run_pytest_test_with_runtime_config(
         Err(message) => return Ok(runtime_unavailable(&message)),
     };
     let Some(python) = python else {
-        return Ok(runtime_unavailable(
-            "Python 3 was not found on the allowlisted PATH",
-        ));
+        return Ok(runtime_unavailable(PYTHON_MISSING));
     };
     let args = vec![
         "-m".into(),
@@ -266,9 +264,7 @@ fn run_unittest_test_with_runtime_config(
         Err(message) => return Ok(runtime_unavailable(&message)),
     };
     let Some(python) = python else {
-        return Ok(runtime_unavailable(
-            "Python 3 was not found on the allowlisted PATH",
-        ));
+        return Ok(runtime_unavailable(PYTHON_MISSING));
     };
     let python_path =
         std::env::join_paths([paths.root.join("src"), paths.root.clone()]).unwrap_or_default();
@@ -558,19 +554,58 @@ fn join_output(handle: Option<std::thread::JoinHandle<(Vec<u8>, bool)>>) -> (Str
 }
 
 fn find_allowed_python(project_root: &Path) -> Option<PathBuf> {
-    for directory in safe_path_entries(project_root) {
+    // Apple's stub exists only on macOS. Elsewhere the first Python on the PATH wins, as before.
+    let stub = cfg!(target_os = "macos").then(|| Path::new("/usr/bin/python3"));
+    pick_python(
+        &safe_path_entries(project_root),
+        project_root,
+        stub,
+        &|| {
+            selected_developer_directory(Path::new("/usr/bin/xcode-select"), Duration::from_secs(2))
+        },
+    )
+}
+
+/// Picks a Python from the search folders, in order. Apple's stub (`stub`) is the last choice
+/// whenever it might not work: if the selected developer folder is known to hold no python3 it
+/// is refused, if it is known to hold one the stub is used where it stands, and if that cannot
+/// be found out (`None`) the stub is only remembered, the search goes on, and it is used if
+/// nothing else exists, so an uncertain answer never refuses a run.
+fn pick_python(
+    directories: &[PathBuf],
+    project_root: &Path,
+    stub: Option<&Path>,
+    selection: &dyn Fn() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let stub = stub.map(|stub| std::fs::canonicalize(stub).unwrap_or_else(|_| stub.to_path_buf()));
+    let mut fallback: Option<PathBuf> = None;
+    for directory in directories {
         for name in ["python3", "python"] {
             let candidate = directory.join(name);
-            if candidate.is_file() {
-                if let Ok(canonical) = std::fs::canonicalize(candidate) {
-                    if !canonical.starts_with(project_root) {
-                        return Some(canonical);
-                    }
+            if !candidate.is_file() {
+                continue;
+            }
+            let Ok(canonical) = std::fs::canonicalize(candidate) else {
+                continue;
+            };
+            if canonical.starts_with(project_root) {
+                continue;
+            }
+            if stub.as_ref() != Some(&canonical) {
+                return Some(canonical);
+            }
+            match selection() {
+                Some(selected) if selected.join("usr/bin/python3").is_file() => {
+                    return Some(canonical)
+                }
+                Some(_) => {}
+                None => {
+                    fallback.get_or_insert(canonical);
                 }
             }
         }
     }
-    None
+    fallback
 }
 
 fn resolve_python(
@@ -723,15 +758,80 @@ fn safe_path(project_root: &Path, prepend: Option<&Path>) -> std::ffi::OsString 
     std::env::join_paths(entries).unwrap_or_default()
 }
 
+/// Folders that hold developer tools on a Mac. A program opened by double click gets only
+/// the system's short PATH, so Homebrew's folders are added after whatever PATH it has. Only
+/// on macOS: elsewhere the search is exactly the inherited PATH.
+const MAC_TOOL_DIRECTORIES: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+
 fn safe_path_entries(project_root: &Path) -> Vec<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|value| {
-            std::env::split_paths(&value)
-                .filter(|entry| entry.is_absolute() && !entry.starts_with(project_root))
-                .collect()
-        })
-        .unwrap_or_default()
+    let standard: &[&str] = if cfg!(target_os = "macos") {
+        &MAC_TOOL_DIRECTORIES
+    } else {
+        &[]
+    };
+    path_entries(std::env::var_os("PATH"), project_root, standard)
 }
+
+/// The inherited PATH entries, minus relative ones and any inside the checked project, then
+/// the given standard folders. (The runner's own folder, put first by `safe_path`, is the one
+/// deliberate exception and is unchanged.)
+fn path_entries(
+    path: Option<std::ffi::OsString>,
+    project_root: &Path,
+    standard: &[&str],
+) -> Vec<PathBuf> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let from_environment = path
+        .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for entry in from_environment
+        .into_iter()
+        .chain(standard.iter().map(PathBuf::from))
+    {
+        if entry.is_absolute() && !entry.starts_with(project_root) && !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
+/// Asks `xcode-select --print-path` which developer folder is selected. Any failure, a missing
+/// program, a non-zero exit or taking longer than the limit, gives `None`, which means unknown.
+fn selected_developer_directory(program: &Path, limit: Duration) -> Option<PathBuf> {
+    let mut child = Command::new(program)
+        .arg("--print-path")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let status = match child.wait_timeout(limit) {
+        Ok(Some(status)) => status,
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    let path = PathBuf::from(text.trim());
+    (path.is_absolute()).then(|| normalize_developer_directory(path))
+}
+
+/// Apple accepts an Xcode app bundle as well as its Developer folder.
+fn normalize_developer_directory(path: PathBuf) -> PathBuf {
+    if path.extension().is_some_and(|extension| extension == "app") {
+        path.join("Contents/Developer")
+    } else {
+        path
+    }
+}
+
+const PYTHON_MISSING: &str = "Python 3 was not found. Install it from python.org or with Homebrew, or run xcode-select --install in Terminal for Apple's command line tools, then run the check again.";
 
 fn runtime_unavailable(message: &str) -> ExecutionResult {
     ExecutionResult {
@@ -1156,5 +1256,244 @@ mod tests {
             !marker.exists(),
             "descendant should be terminated with the process group"
         );
+    }
+
+    // These assertions use Unix absolute paths.
+    #[cfg(unix)]
+    #[test]
+    fn tool_search_includes_homebrew_when_the_app_has_no_path() {
+        let entries = path_entries(None, Path::new("/work/project"), &MAC_TOOL_DIRECTORIES);
+        assert!(entries.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(entries.iter().all(|entry| entry.is_absolute()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tool_search_adds_nothing_outside_macos() {
+        let given = std::env::join_paths(["/custom/bin", "/usr/bin"]).unwrap();
+        let entries = path_entries(Some(given), Path::new("/work/project"), &[]);
+        assert_eq!(
+            entries,
+            vec![PathBuf::from("/custom/bin"), PathBuf::from("/usr/bin")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tool_search_keeps_the_given_path_first_without_repeats() {
+        let given =
+            std::env::join_paths(["/custom/bin", "/usr/local/bin", "relative/bin"]).unwrap();
+        let entries = path_entries(
+            Some(given),
+            Path::new("/work/project"),
+            &MAC_TOOL_DIRECTORIES,
+        );
+        assert_eq!(entries[0], PathBuf::from("/custom/bin"));
+        assert_eq!(entries[1], PathBuf::from("/usr/local/bin"));
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| **entry == PathBuf::from("/usr/local/bin"))
+                .count(),
+            1
+        );
+        assert!(!entries.iter().any(|entry| entry.ends_with("relative/bin")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tool_search_still_refuses_inherited_folders_inside_the_checked_project() {
+        let given =
+            std::env::join_paths(["/work/project/tools", "/work/project/node_modules/.bin"])
+                .unwrap();
+        let entries = path_entries(
+            Some(given),
+            Path::new("/work/project"),
+            &MAC_TOOL_DIRECTORIES,
+        );
+        assert!(entries
+            .iter()
+            .all(|entry| !entry.starts_with("/work/project")));
+        // A project that holds the standard folders themselves loses them too.
+        let inside = path_entries(None, Path::new("/opt/homebrew"), &MAC_TOOL_DIRECTORIES);
+        assert!(!inside.contains(&PathBuf::from("/opt/homebrew/bin")));
+    }
+
+    #[cfg(unix)]
+    fn stand_in(directory: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = directory.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selected_developer_directory_reads_the_stand_in_and_treats_failure_as_unknown() {
+        let fixture = Fixture::new();
+        let limit = Duration::from_secs(2);
+        let ok = stand_in(
+            &fixture.root,
+            "xcode-select-ok",
+            "echo /Applications/Xcode.app",
+        );
+        assert_eq!(
+            selected_developer_directory(&ok, limit),
+            Some(PathBuf::from("/Applications/Xcode.app/Contents/Developer"))
+        );
+        let failing = stand_in(&fixture.root, "xcode-select-fails", "echo boom >&2; exit 2");
+        assert_eq!(selected_developer_directory(&failing, limit), None);
+        let empty = stand_in(&fixture.root, "xcode-select-empty", "exit 0");
+        assert_eq!(selected_developer_directory(&empty, limit), None);
+        let slow = stand_in(&fixture.root, "xcode-select-slow", "sleep 5; echo /x");
+        let started = Instant::now();
+        assert_eq!(
+            selected_developer_directory(&slow, Duration::from_millis(200)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(
+            selected_developer_directory(&fixture.root.join("missing"), limit),
+            None
+        );
+    }
+
+    #[test]
+    fn developer_directory_accepts_an_xcode_app_bundle() {
+        assert_eq!(
+            normalize_developer_directory(PathBuf::from("/Applications/Xcode.app")),
+            PathBuf::from("/Applications/Xcode.app/Contents/Developer")
+        );
+        assert_eq!(
+            normalize_developer_directory(PathBuf::from(
+                "/Applications/Xcode.app/Contents/Developer"
+            )),
+            PathBuf::from("/Applications/Xcode.app/Contents/Developer")
+        );
+    }
+
+    // Finder's short PATH puts Apple's /usr/bin first; installed Pythons are in the folders
+    // the app adds after it.
+    #[cfg(unix)]
+    struct PythonFolders {
+        usr_bin: PathBuf,
+        local_bin: PathBuf,
+        project: PathBuf,
+    }
+
+    #[cfg(unix)]
+    fn python_folders(fixture: &Fixture, stub: bool, installed: bool) -> PythonFolders {
+        let base = fs::canonicalize(&fixture.root).expect("base");
+        let usr_bin = base.join("usr-bin");
+        let local_bin = base.join("usr-local-bin");
+        let project = base.join("project");
+        fs::create_dir_all(&project).expect("project");
+        fs::create_dir_all(&usr_bin).expect("usr bin");
+        fs::create_dir_all(&local_bin).expect("local bin");
+        if stub {
+            stand_in(&usr_bin, "python3", "exit 1");
+        }
+        if installed {
+            stand_in(&local_bin, "python3", "exit 0");
+        }
+        PythonFolders {
+            usr_bin,
+            local_bin,
+            project,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_python_beats_the_stub_when_the_developer_selection_cannot_be_read() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, true);
+        let stub = folders.usr_bin.join("python3");
+        // A failing xcode-select stand-in: the answer is unknown.
+        let failing = stand_in(&fixture.root, "xcode-select-fails", "exit 2");
+        let unknown = || selected_developer_directory(&failing, Duration::from_secs(2));
+        assert_eq!(unknown(), None);
+        let chosen = pick_python(
+            &[folders.usr_bin.clone(), folders.local_bin.clone()],
+            &folders.project,
+            Some(&stub),
+            &unknown,
+        );
+        assert_eq!(chosen, Some(folders.local_bin.join("python3")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stub_is_still_tried_when_nothing_else_exists_and_the_answer_is_unknown() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, false);
+        let stub = folders.usr_bin.join("python3");
+        let chosen = pick_python(
+            &[folders.usr_bin.clone(), folders.local_bin.clone()],
+            &folders.project,
+            Some(&stub),
+            &|| None,
+        );
+        assert_eq!(chosen, Some(stub));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stub_known_to_lack_tools_is_refused_and_a_known_good_one_keeps_its_place() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, true);
+        let stub = folders.usr_bin.join("python3");
+        let dirs = [folders.usr_bin.clone(), folders.local_bin.clone()];
+        let empty = fixture.root.join("empty-developer-dir");
+        fs::create_dir_all(&empty).expect("empty");
+        assert_eq!(
+            pick_python(&dirs, &folders.project, Some(&stub), &|| Some(
+                empty.clone()
+            )),
+            Some(folders.local_bin.join("python3"))
+        );
+        // Kept alive until the assertion, and the stub is checked to exist when it is judged.
+        let only_fixture = Fixture::new();
+        let only_stub = python_folders(&only_fixture, true, false);
+        let only_stub_path = only_stub.usr_bin.join("python3");
+        assert!(
+            only_stub_path.is_file(),
+            "the stub exists when it is judged"
+        );
+        assert_eq!(
+            pick_python(
+                &[only_stub.usr_bin.clone()],
+                &only_stub.project,
+                Some(&only_stub_path),
+                &|| Some(empty.clone())
+            ),
+            None
+        );
+        let xcode = fixture.root.join("Xcode.app/Contents/Developer");
+        fs::create_dir_all(xcode.join("usr/bin")).expect("xcode");
+        fs::write(xcode.join("usr/bin/python3"), "").expect("python");
+        assert_eq!(
+            pick_python(&dirs, &folders.project, Some(&stub), &|| Some(
+                xcode.clone()
+            )),
+            Some(stub)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_stub_the_first_python_on_the_path_wins() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, true);
+        // /usr/bin/python3 is an ordinary interpreter here and must not be second-guessed.
+        let chosen = pick_python(
+            &[folders.usr_bin.clone(), folders.local_bin.clone()],
+            &folders.project,
+            None,
+            &|| panic!("the developer selection must not be consulted"),
+        );
+        assert_eq!(chosen, Some(folders.usr_bin.join("python3")));
     }
 }

@@ -232,6 +232,17 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires python3 and macOS sandbox-exec for Verified Python evidence"]
+    fn dogfood_fixture_unittest() {
+        dogfood_repository(
+            "py-unittest",
+            "tests/test_wordcount.py",
+            "unittest",
+            "test_count_words_ignores_extra_spaces",
+        );
+    }
+
     fn dogfood_repository(fixture_name: &str, test_path: &str, framework: &str, case_id: &str) {
         use crate::models::test::TestResult;
         use crate::services::{alignment, test_runner};
@@ -302,6 +313,31 @@ mod tests {
                 assert!(rejected.stderr.contains("drifted after approval"));
                 run(&attested.fingerprint)
             }
+            "unittest" => {
+                // The documented path: a venv outside the project, trusted once, then run in the
+                // isolated profile. This is what "Trust runtime" saves in the desktop app.
+                let venv =
+                    std::env::temp_dir().join(format!("spec-dogfood-venv-{}", Uuid::new_v4()));
+                assert!(std::process::Command::new("python3")
+                    .args(["-m", "venv"])
+                    .arg(&venv)
+                    .status()
+                    .expect("create venv")
+                    .success());
+                let project_root = root.to_string_lossy();
+                let attested =
+                    test_runner::attest_python_environment(&project_root, &venv.to_string_lossy())
+                        .expect("attest dogfood Python environment");
+                let result = test_runner::run_unittest_test_with_attested_environment(
+                    linked.file_path.as_deref().expect("unittest path"),
+                    &project_root,
+                    Some(&attested.root),
+                    Some(&attested.fingerprint),
+                    Some("macos_isolated"),
+                );
+                let _ = fs::remove_dir_all(&venv);
+                result
+            }
             other => panic!("unsupported dogfood framework: {other}"),
         }
         .expect("bounded dogfood execution");
@@ -310,10 +346,11 @@ mod tests {
             "{framework} dogfood output:\n{}\n{}",
             execution.stdout, execution.stderr
         );
+        // unittest writes its report to stderr; the others write to stdout.
+        let output = format!("{}\n{}", execution.stdout, execution.stderr);
         assert!(
-            execution.stdout.contains(case_id) && execution.stdout.contains("1 passed"),
-            "{}",
-            execution.stdout
+            output.contains(case_id) && (output.contains("1 passed") || output.contains("\nOK")),
+            "{output}"
         );
         queries::insert_test_result(
             &conn,

@@ -4,6 +4,37 @@
 
 > Specs drift from code. Spec Companion shows what executable evidence can prove — and what remains unknown.
 
+## Download
+
+The first release, 1.0.0, is being prepared and is not published yet. When it is, its disk image will be on the [releases page](https://github.com/saagpatel/SpecCompanion/releases), built for **Apple silicon Macs** (M1 or newer), signed and sent to Apple for approval. Each release will list a SHA-256 checksum; `shasum -a 256 <file>` should print the same one. macOS may still ask you to confirm the first time you open an app downloaded from the internet.
+
+On an Intel Mac, Windows or Linux, build it from source (see Build from source below).
+
+To try it, use the small sample project in `fixtures/dogfood/py-unittest` (the release will also carry it as `spec-companion-sample.zip`). Python evidence reaches `VERIFIED` only when the test runs in the isolated profile, and that profile needs a Python environment outside the project that you trust once:
+
+1. In Terminal, make one and print its full path: `python3 -m venv "$HOME/spec-companion-venv" && printf '%s\n' "$HOME/spec-companion-venv"`. The output is an absolute path such as `/Users/<your-name>/spec-companion-venv`.
+2. In the app, create a project that points at the sample folder and upload its `requirements.md` as the spec.
+3. Link the test the app finds for the requirement.
+4. On the Run Tests page, paste that printed path under External environment root (the app does not expand `~`), choose "macOS isolated (fail closed)" and press Trust runtime.
+5. Run the test. The requirement should come out `VERIFIED`.
+
+### What a check needs
+
+Spec Companion runs the tests that already exist in your project, so the tool that runs them has to be on your Mac:
+
+- **JavaScript or TypeScript tests** need [Node.js](https://nodejs.org) (or `brew install node`) and your project's own Jest or Vitest in its `node_modules`. Run your package manager's install in the project first.
+- **Python tests** need `python3`. A new Mac has none until you install Python from [python.org](https://www.python.org/downloads/) or Homebrew, or run `xcode-select --install` in Terminal for Apple's command line tools. `unittest` is built in. PyTest needs a Python environment that has `pytest` installed.
+
+The app looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. When no Python is found it says so and how to get one. Node installed only through a version manager such as nvm, fnm or Volta is not found when the app is opened from the Dock or Finder; install it with Homebrew or from nodejs.org instead.
+
+### Known limits
+
+- Apple silicon only. No Windows or Linux download, and no automatic updates.
+- Isolated Python runs (the only way Python evidence can reach `VERIFIED`) use macOS `sandbox-exec`.
+- Claude-assisted test generation is optional and needs your own API key in Settings.
+
+## What it does
+
 Spec Companion is a native desktop app for evidence-backed executable requirements. Point it at a codebase and a Markdown spec to get stable, source-linked requirements and an alignment report that separates verified evidence from partial, failed, and unknown states.
 
 A passing process is not automatically proof. Placeholder assertions such as `expect(true).toBe(true)` and `assert True`, tests without a stable requirement link, unsupported languages, missing runtimes, and unavailable scans can never produce `VERIFIED`.
@@ -21,7 +52,7 @@ Built with Tauri v2 (Rust backend, React frontend). Runs locally, works offline,
 - **Evidence-backed alignment** — classifies every requirement as `VERIFIED`, `PARTIAL`, `FAILED`, or `UNKNOWN`, with exact implementation, assertion, execution, and diagnostic evidence
 - **Export** — JSON, HTML, or CSV reports
 
-## Quick Start
+## Build from source
 
 ### Prerequisites
 
@@ -70,7 +101,7 @@ builds the UI. Rust check/format commands must target the nested manifest, for
 example `cargo check --locked --manifest-path src-tauri/Cargo.toml` and
 `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`.
 
-The desktop dogfood checks copy the two projects in `fixtures/dogfood/` to
+The desktop dogfood checks copy the projects in `fixtures/dogfood/` to
 temporary directories. Each discovers and links one test file, runs its named
 case, and requires exactly one verified requirement. On macOS, use Node 22.19–22.x,
 24.x or 26+ and a pytest-capable venv outside the repository. The Python test
@@ -111,15 +142,15 @@ are separate from native desktop packaging and human acceptance.
 
 ## Tech Stack
 
-| Layer               | Technology                                     |
-| ------------------- | ---------------------------------------------- |
-| Desktop shell       | Tauri 2                                        |
-| Frontend            | React, TypeScript, Tailwind CSS                |
-| Requirement parsing | Rust + `pulldown-cmark` (AST-based, not regex) |
-| Evidence slice      | JavaScript/TypeScript and Python               |
+| Layer               | Technology                                                        |
+| ------------------- | ----------------------------------------------------------------- |
+| Desktop shell       | Tauri 2                                                           |
+| Frontend            | React, TypeScript, Tailwind CSS                                   |
+| Requirement parsing | Rust + `pulldown-cmark` (AST-based, not regex)                    |
+| Evidence slice      | JavaScript/TypeScript and Python                                  |
 | Test execution      | Bounded Rust subprocess runner (Jest, Vitest, PyTest, `unittest`) |
-| LLM integration     | Anthropic Claude API (optional)                |
-| Storage             | SQLite (local app data dir)                    |
+| LLM integration     | Anthropic Claude API (optional)                                   |
+| Storage             | SQLite (local app data dir)                                       |
 
 ## Architecture
 

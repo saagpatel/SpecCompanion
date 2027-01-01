@@ -232,6 +232,17 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires python3 and macOS sandbox-exec for Verified Python evidence"]
+    fn dogfood_fixture_unittest() {
+        dogfood_repository(
+            "py-unittest",
+            "tests/test_wordcount.py",
+            "unittest",
+            "test_count_words_ignores_extra_spaces",
+        );
+    }
+
     fn dogfood_repository(fixture_name: &str, test_path: &str, framework: &str, case_id: &str) {
         use crate::models::test::TestResult;
         use crate::services::{alignment, test_runner};
@@ -302,6 +313,13 @@ mod tests {
                 assert!(rejected.stderr.contains("drifted after approval"));
                 run(&attested.fingerprint)
             }
+            "unittest" => test_runner::run_unittest_test_with_attested_environment(
+                linked.file_path.as_deref().expect("unittest path"),
+                &root.to_string_lossy(),
+                None,
+                None,
+                Some("macos_isolated"),
+            ),
             other => panic!("unsupported dogfood framework: {other}"),
         }
         .expect("bounded dogfood execution");
@@ -310,10 +328,11 @@ mod tests {
             "{framework} dogfood output:\n{}\n{}",
             execution.stdout, execution.stderr
         );
+        // unittest writes its report to stderr; the others write to stdout.
+        let output = format!("{}\n{}", execution.stdout, execution.stderr);
         assert!(
-            execution.stdout.contains(case_id) && execution.stdout.contains("1 passed"),
-            "{}",
-            execution.stdout
+            output.contains(case_id) && (output.contains("1 passed") || output.contains("\nOK")),
+            "{output}"
         );
         queries::insert_test_result(
             &conn,

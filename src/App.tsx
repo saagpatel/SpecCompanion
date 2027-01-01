@@ -17,9 +17,6 @@ const TestGeneration = loadPage(() =>
 );
 const TestExecution = loadPage(() => import("./pages/TestExecution").then((m) => m.TestExecution));
 const Reports = loadPage(() => import("./pages/Reports").then((m) => m.Reports));
-const ResearchExchange = loadPage(() =>
-  import("./pages/ResearchExchange").then((m) => m.ResearchExchange),
-);
 
 function Lazy({ children }: { children: ReactNode }) {
   return <Suspense fallback={<p className="text-text-muted">Loading...</p>}>{children}</Suspense>;
@@ -48,14 +45,6 @@ function App() {
                 element={
                   <Lazy>
                     <Settings />
-                  </Lazy>
-                }
-              />
-              <Route
-                path="/research"
-                element={
-                  <Lazy>
-                    <ResearchExchange />
                   </Lazy>
                 }
               />

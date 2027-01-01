@@ -145,10 +145,11 @@ pub fn run_jest_test_with_config(
     if !runner.starts_with(paths.root.join("node_modules")) {
         return Ok(blocked("The Jest executable resolves outside this project"));
     }
-    let Some(node) = find_node(&paths.root) else {
+    // Only checks that a Node.js is installed. Which node the project's runner then uses is
+    // up to the runner's own launcher.
+    if find_node(&paths.root).is_none() {
         return Ok(runtime_unavailable(NODE_MISSING));
-    };
-    let node_directory = node.parent().unwrap_or(&paths.root).to_path_buf();
+    }
     let mut command = Command::new(&runner);
     command
         .args([
@@ -159,11 +160,7 @@ pub fn run_jest_test_with_config(
         ])
         .env(
             "PATH",
-            // The checked Node comes first, so the project's own .bin folder cannot replace it.
-            safe_path(
-                &paths.root,
-                &[&node_directory, runner.parent().unwrap_or(&paths.root)],
-            ),
+            safe_path(&paths.root, &[runner.parent().unwrap_or(&paths.root)]),
         )
         .env("NO_COLOR", "1");
     spawn_bounded(command, &paths.root, config, "Jest")
@@ -230,10 +227,11 @@ pub fn run_vitest_test_with_config(
             "The Vitest executable resolves outside this project",
         ));
     }
-    let Some(node) = find_node(&paths.root) else {
+    // Only checks that a Node.js is installed. Which node the project's runner then uses is
+    // up to the runner's own launcher.
+    if find_node(&paths.root).is_none() {
         return Ok(runtime_unavailable(NODE_MISSING));
-    };
-    let node_directory = node.parent().unwrap_or(&paths.root).to_path_buf();
+    }
     let mut command = Command::new(&runner);
     command
         .args([
@@ -243,11 +241,7 @@ pub fn run_vitest_test_with_config(
         ])
         .env(
             "PATH",
-            // The checked Node comes first, so the project's own .bin folder cannot replace it.
-            safe_path(
-                &paths.root,
-                &[&node_directory, runner.parent().unwrap_or(&paths.root)],
-            ),
+            safe_path(&paths.root, &[runner.parent().unwrap_or(&paths.root)]),
         )
         .env("NO_COLOR", "1")
         .env("CI", "1");
@@ -756,8 +750,8 @@ fn path_entries(path: Option<std::ffi::OsString>, project_root: &Path) -> Vec<Pa
     entries
 }
 
-/// A Node.js that may run the checked project's tests: an executable file found outside the
-/// project (after following links), so a project cannot supply its own interpreter.
+/// A Node.js installed outside the checked project: an executable file, after following links.
+/// This only tells the user whether Node is installed. It does not choose the node a runner uses.
 fn find_node(project_root: &Path) -> Option<PathBuf> {
     find_executable_outside("node", &safe_path_entries(project_root), project_root)
 }
@@ -798,13 +792,22 @@ fn is_executable(path: &Path) -> bool {
 /// then the command line tools' default place.
 fn developer_directory() -> Option<PathBuf> {
     if let Some(value) = std::env::var_os("DEVELOPER_DIR").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(value));
+        return Some(normalize_developer_directory(PathBuf::from(value)));
     }
     if let Ok(target) = std::fs::read_link("/var/db/xcode_select_link") {
-        return Some(target);
+        return Some(normalize_developer_directory(target));
     }
     let default = PathBuf::from("/Library/Developer/CommandLineTools");
     default.is_dir().then_some(default)
+}
+
+/// Apple accepts an Xcode app bundle as well as its Developer folder.
+fn normalize_developer_directory(path: PathBuf) -> PathBuf {
+    if path.extension().is_some_and(|extension| extension == "app") {
+        path.join("Contents/Developer")
+    } else {
+        path
+    }
 }
 
 /// `/usr/bin/python3` is only a stub that opens an install prompt unless a developer directory
@@ -1328,19 +1331,22 @@ mod tests {
         assert_eq!(found, None);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn checked_node_comes_before_the_project_bin_folder_at_launch() {
-        let fixture = Fixture::new();
-        let project = fs::canonicalize(&fixture.root).expect("project");
-        let bin = project.join("node_modules/.bin");
-        make_file(&bin.join("node"), true);
-        let system = project.parent().unwrap().join("spec-system-bin");
-        make_file(&system.join("node"), true);
-        let path = safe_path(&project, &[system.as_path(), bin.as_path()]);
-        let _ = fs::remove_dir_all(&system);
-        let first = std::env::split_paths(&path).next().expect("first entry");
-        assert_eq!(first, system);
+    fn developer_directory_accepts_an_xcode_app_bundle() {
+        assert_eq!(
+            normalize_developer_directory(PathBuf::from("/Applications/Xcode.app")),
+            PathBuf::from("/Applications/Xcode.app/Contents/Developer")
+        );
+        assert_eq!(
+            normalize_developer_directory(PathBuf::from(
+                "/Applications/Xcode.app/Contents/Developer"
+            )),
+            PathBuf::from("/Applications/Xcode.app/Contents/Developer")
+        );
+        assert_eq!(
+            normalize_developer_directory(PathBuf::from("/Library/Developer/CommandLineTools")),
+            PathBuf::from("/Library/Developer/CommandLineTools")
+        );
     }
 
     #[test]

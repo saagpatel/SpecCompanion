@@ -313,13 +313,31 @@ mod tests {
                 assert!(rejected.stderr.contains("drifted after approval"));
                 run(&attested.fingerprint)
             }
-            "unittest" => test_runner::run_unittest_test_with_attested_environment(
-                linked.file_path.as_deref().expect("unittest path"),
-                &root.to_string_lossy(),
-                None,
-                None,
-                Some("macos_isolated"),
-            ),
+            "unittest" => {
+                // The documented path: a venv outside the project, trusted once, then run in the
+                // isolated profile. This is what "Trust runtime" saves in the desktop app.
+                let venv =
+                    std::env::temp_dir().join(format!("spec-dogfood-venv-{}", Uuid::new_v4()));
+                assert!(std::process::Command::new("python3")
+                    .args(["-m", "venv"])
+                    .arg(&venv)
+                    .status()
+                    .expect("create venv")
+                    .success());
+                let project_root = root.to_string_lossy();
+                let attested =
+                    test_runner::attest_python_environment(&project_root, &venv.to_string_lossy())
+                        .expect("attest dogfood Python environment");
+                let result = test_runner::run_unittest_test_with_attested_environment(
+                    linked.file_path.as_deref().expect("unittest path"),
+                    &project_root,
+                    Some(&attested.root),
+                    Some(&attested.fingerprint),
+                    Some("macos_isolated"),
+                );
+                let _ = fs::remove_dir_all(&venv);
+                result
+            }
             other => panic!("unsupported dogfood framework: {other}"),
         }
         .expect("bounded dogfood execution");

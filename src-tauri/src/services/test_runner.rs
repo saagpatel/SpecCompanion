@@ -145,9 +145,10 @@ pub fn run_jest_test_with_config(
     if !runner.starts_with(paths.root.join("node_modules")) {
         return Ok(blocked("The Jest executable resolves outside this project"));
     }
-    if find_in_path("node", &paths.root).is_none() {
+    let Some(node) = find_node(&paths.root) else {
         return Ok(runtime_unavailable(NODE_MISSING));
-    }
+    };
+    let node_directory = node.parent().unwrap_or(&paths.root).to_path_buf();
     let mut command = Command::new(&runner);
     command
         .args([
@@ -158,7 +159,11 @@ pub fn run_jest_test_with_config(
         ])
         .env(
             "PATH",
-            safe_path(&paths.root, Some(runner.parent().unwrap_or(&paths.root))),
+            // The checked Node comes first, so the project's own .bin folder cannot replace it.
+            safe_path(
+                &paths.root,
+                &[&node_directory, runner.parent().unwrap_or(&paths.root)],
+            ),
         )
         .env("NO_COLOR", "1");
     spawn_bounded(command, &paths.root, config, "Jest")
@@ -192,7 +197,7 @@ fn run_pytest_test_with_runtime_config(
     ];
     let mut run = python_command(&python, &args, &paths.root, capability_profile)?;
     run.command
-        .env("PATH", safe_path(&paths.root, None))
+        .env("PATH", safe_path(&paths.root, &[]))
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("NO_COLOR", "1");
@@ -225,9 +230,10 @@ pub fn run_vitest_test_with_config(
             "The Vitest executable resolves outside this project",
         ));
     }
-    if find_in_path("node", &paths.root).is_none() {
+    let Some(node) = find_node(&paths.root) else {
         return Ok(runtime_unavailable(NODE_MISSING));
-    }
+    };
+    let node_directory = node.parent().unwrap_or(&paths.root).to_path_buf();
     let mut command = Command::new(&runner);
     command
         .args([
@@ -237,7 +243,11 @@ pub fn run_vitest_test_with_config(
         ])
         .env(
             "PATH",
-            safe_path(&paths.root, Some(runner.parent().unwrap_or(&paths.root))),
+            // The checked Node comes first, so the project's own .bin folder cannot replace it.
+            safe_path(
+                &paths.root,
+                &[&node_directory, runner.parent().unwrap_or(&paths.root)],
+            ),
         )
         .env("NO_COLOR", "1")
         .env("CI", "1");
@@ -282,7 +292,7 @@ fn run_unittest_test_with_runtime_config(
     ];
     let mut run = python_command(&python, &args, &paths.root, capability_profile)?;
     run.command
-        .env("PATH", safe_path(&paths.root, None))
+        .env("PATH", safe_path(&paths.root, &[]))
         .env("PYTHONPATH", python_path)
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -716,11 +726,8 @@ fn hash_file_into(hasher: &mut Sha256, path: &Path, limit: u64) -> Result<(), St
     Ok(())
 }
 
-fn safe_path(project_root: &Path, prepend: Option<&Path>) -> std::ffi::OsString {
-    let mut entries = Vec::new();
-    if let Some(prepend) = prepend {
-        entries.push(prepend.to_path_buf());
-    }
+fn safe_path(project_root: &Path, prepend: &[&Path]) -> std::ffi::OsString {
+    let mut entries: Vec<PathBuf> = prepend.iter().map(|entry| entry.to_path_buf()).collect();
     entries.extend(safe_path_entries(project_root));
     std::env::join_paths(entries).unwrap_or_default()
 }
@@ -749,20 +756,69 @@ fn path_entries(path: Option<std::ffi::OsString>, project_root: &Path) -> Vec<Pa
     entries
 }
 
-fn find_in_path(name: &str, project_root: &Path) -> Option<PathBuf> {
-    safe_path_entries(project_root)
-        .into_iter()
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
+/// A Node.js that may run the checked project's tests: an executable file found outside the
+/// project (after following links), so a project cannot supply its own interpreter.
+fn find_node(project_root: &Path) -> Option<PathBuf> {
+    find_executable_outside("node", &safe_path_entries(project_root), project_root)
 }
 
-/// On a Mac without Apple's command line tools, /usr/bin/python3 is only a stub that opens an
-/// install prompt. It is not a Python to run tests with.
+fn find_executable_outside(
+    name: &str,
+    directories: &[PathBuf],
+    project_root: &Path,
+) -> Option<PathBuf> {
+    directories
+        .iter()
+        .map(|directory| directory.join(name))
+        .find(|candidate| {
+            std::fs::canonicalize(candidate)
+                .map(|resolved| {
+                    resolved.is_file()
+                        && is_executable(&resolved)
+                        && !resolved.starts_with(project_root)
+                })
+                .unwrap_or(false)
+        })
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The folder `xcode-select` points at: DEVELOPER_DIR first, then the system's selection link,
+/// then the command line tools' default place.
+fn developer_directory() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("DEVELOPER_DIR").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(value));
+    }
+    if let Ok(target) = std::fs::read_link("/var/db/xcode_select_link") {
+        return Some(target);
+    }
+    let default = PathBuf::from("/Library/Developer/CommandLineTools");
+    default.is_dir().then_some(default)
+}
+
+/// `/usr/bin/python3` is only a stub that opens an install prompt unless a developer directory
+/// holds a real python3 for it to hand over to.
+fn python_stub_without_tools(candidate: &Path, developer_directory: Option<&Path>) -> bool {
+    candidate == Path::new("/usr/bin/python3")
+        && !developer_directory
+            .map(|directory| directory.join("usr/bin/python3").is_file())
+            .unwrap_or(false)
+}
+
 fn is_apple_python_stub(candidate: &Path) -> bool {
     cfg!(target_os = "macos")
-        && candidate == Path::new("/usr/bin/python3")
-        && !Path::new("/Library/Developer/CommandLineTools/usr/bin/python3").is_file()
-        && !Path::new("/Applications/Xcode.app/Contents/Developer/usr/bin/python3").is_file()
+        && python_stub_without_tools(candidate, developer_directory().as_deref())
 }
 
 const NODE_MISSING: &str =
@@ -1231,5 +1287,83 @@ mod tests {
         // A project that holds the standard folders themselves loses them too.
         let inside = path_entries(None, Path::new("/opt/homebrew"));
         assert!(!inside.contains(&PathBuf::from("/opt/homebrew/bin")));
+    }
+
+    #[cfg(unix)]
+    fn make_file(path: &Path, executable: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path.parent().unwrap()).expect("directory");
+        fs::write(path, "#!/bin/sh\n").expect("file");
+        let mode = if executable { 0o755 } else { 0o644 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn node_search_skips_files_that_are_not_executable() {
+        let fixture = Fixture::new();
+        let plain = fixture.root.join("plain-bin");
+        let good = fixture.root.join("good-bin");
+        make_file(&plain.join("node"), false);
+        make_file(&good.join("node"), true);
+        let project = Path::new("/work/project");
+        let found = find_executable_outside("node", &[plain, good.clone()], project);
+        assert_eq!(found, Some(good.join("node")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn node_search_refuses_a_link_into_the_project() {
+        let fixture = Fixture::new();
+        let project = fs::canonicalize(&fixture.root).expect("project");
+        make_file(&project.join("tools/node"), true);
+        let outside = project.parent().unwrap().join(format!(
+            "spec-node-link-{}",
+            project.file_name().unwrap().to_string_lossy()
+        ));
+        fs::create_dir_all(&outside).expect("outside");
+        std::os::unix::fs::symlink(project.join("tools/node"), outside.join("node")).expect("link");
+        let found = find_executable_outside("node", &[outside.clone()], &project);
+        let _ = fs::remove_dir_all(&outside);
+        assert_eq!(found, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_node_comes_before_the_project_bin_folder_at_launch() {
+        let fixture = Fixture::new();
+        let project = fs::canonicalize(&fixture.root).expect("project");
+        let bin = project.join("node_modules/.bin");
+        make_file(&bin.join("node"), true);
+        let system = project.parent().unwrap().join("spec-system-bin");
+        make_file(&system.join("node"), true);
+        let path = safe_path(&project, &[system.as_path(), bin.as_path()]);
+        let _ = fs::remove_dir_all(&system);
+        let first = std::env::split_paths(&path).next().expect("first entry");
+        assert_eq!(first, system);
+    }
+
+    #[test]
+    fn python_stub_needs_a_developer_directory_with_python() {
+        let fixture = Fixture::new();
+        let stub = Path::new("/usr/bin/python3");
+        assert!(python_stub_without_tools(stub, None));
+        assert!(python_stub_without_tools(stub, Some(&fixture.root)));
+        // Xcode or the command line tools kept anywhere, and selected, make the stub real.
+        #[cfg(unix)]
+        {
+            make_file(
+                &fixture
+                    .root
+                    .join("Renamed.app/Contents/Developer/usr/bin/python3"),
+                true,
+            );
+            let selected = fixture.root.join("Renamed.app/Contents/Developer");
+            assert!(!python_stub_without_tools(stub, Some(&selected)));
+        }
+        assert!(!python_stub_without_tools(
+            Path::new("/opt/homebrew/bin/python3"),
+            None
+        ));
     }
 }

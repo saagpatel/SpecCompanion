@@ -78,10 +78,28 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-/// Removes the table that only the retired research page used. Step 13 stays
-/// as it was, so databases at any older version still upgrade in order.
+/// Retires the table that only the removed research page used. Step 13 stays as it was, so
+/// databases at any older version still upgrade in order. An empty table is dropped. One that
+/// holds saved trust decisions is kept under a legacy name, so nothing a person stored is lost.
 fn migrate_v14(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch("DROP TABLE IF EXISTS research_authority_trust;")
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'research_authority_trust')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(());
+    }
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM research_authority_trust", [], |row| {
+        row.get(0)
+    })?;
+    if rows == 0 {
+        conn.execute_batch("DROP TABLE research_authority_trust;")
+    } else {
+        conn.execute_batch(
+            "ALTER TABLE research_authority_trust RENAME TO research_authority_trust_legacy;",
+        )
+    }
 }
 
 fn migrate_v13(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -749,6 +767,64 @@ mod tests {
             })
             .unwrap();
         assert_eq!((projects, reports), (1, 1));
+    }
+
+    #[test]
+    fn version_thirteen_upgrade_keeps_saved_research_trust_decisions() {
+        let conn = Connection::open_in_memory().expect("database");
+        conn.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL);
+             INSERT INTO schema_version VALUES (0);",
+        )
+        .expect("version table");
+        for migration in [
+            migrate_v1,
+            migrate_v2,
+            migrate_v3,
+            migrate_v4,
+            migrate_v5,
+            migrate_v6,
+            migrate_v7,
+            migrate_v8,
+            migrate_v9,
+            migrate_v10,
+            migrate_v11,
+            migrate_v12,
+            migrate_v13,
+        ] {
+            migration(&conn).expect("legacy migration");
+        }
+        conn.execute("DELETE FROM schema_version", [])
+            .expect("reset");
+        conn.execute("INSERT INTO schema_version VALUES (13)", [])
+            .expect("mark version thirteen");
+        conn.execute(
+            "INSERT INTO research_authority_trust VALUES ('fp-1', 'revoked', 'local decision', '2026-09-01T00:00:00Z')",
+            [],
+        )
+        .expect("saved revocation");
+
+        run_migrations(&conn).expect("upgrade");
+
+        let saved: (String, String, String, String) = conn
+            .query_row(
+                "SELECT key_fingerprint, status, provenance, updated_at FROM research_authority_trust_legacy",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("saved decision survives");
+        assert_eq!(
+            saved,
+            (
+                "fp-1".to_string(),
+                "revoked".to_string(),
+                "local decision".to_string(),
+                "2026-09-01T00:00:00Z".to_string()
+            )
+        );
+        assert!(conn
+            .prepare("SELECT status FROM research_authority_trust")
+            .is_err());
     }
 
     #[test]

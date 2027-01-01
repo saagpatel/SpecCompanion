@@ -1,9 +1,9 @@
 {
   "inputs": {
-    "digest": "sha256:f68ed0192c6537f8a6859a4e84621c9baf7307b37ea1937c34e674dda96eee5e",
+    "digest": "sha256:e4b446fcea71a71c875222c9b1816128bb99b57360d455953823d50b2bba8d0c",
     "tool_version": "0.1.0",
     "results_file": "../target/test-output.txt",
-    "results_digest": "sha256:d2c1bb08fb271069b67924505202a603aadd949e28d35cb6e8fd6eb043aa77c7",
+    "results_digest": "sha256:0237fc277386daefd416bf4872dc4e21c57fc4fa983597464b4ad5710c0907a1",
     "results_format": "libtest",
     "outcome_ids": {},
     "mutation_digest": "sha256:d50116af24c30411f2f32c51d18a8be6ad6e9679c309c8bfd97987c7534e8f24",
@@ -143,7 +143,7 @@
           "libtest:core:tests/core.rs:ambiguous_rename_is_unresolved"
         ],
         "depends_on": [],
-        "receipt_digest": "sha256:e2ee1141269c72f72c0821aeb2e3943e72f7f6031303aed48682cfca39bc7b5d"
+        "receipt_digest": "sha256:b8999cb65fa21989e6ff50a5e0cc23aecb52458c88adcb3e9c61ed5b5db81376"
       },
       "LS-009": {
         "digest": "sha256:ab9c60c47775cea5c213459cf894023c0a9859a4161d4de33717da6f5dfda027",
@@ -585,11 +585,40 @@
         ],
         "depends_on": [],
         "receipt_digest": "sha256:8e14393ea3ccfbe934c6a69a21f102d027293ff8a9303c471c821121909ae9f2"
+      },
+      "LS-034": {
+        "digest": "sha256:35bf5d01f6fcfb2363006c5a332f7b6bc70b7af036264395e33218f67dec4a18",
+        "own_badge": "proven",
+        "revision": "sha256:8c4d778cc8ffef59ab9d8ee7b674b94e4bc7b8b37be8e75d74d2d3218b1e449e",
+        "outcomes": [
+          {
+            "test_id": "libtest:living_spec:src/lib.rs:core::test_results::package_tests::unique_outcomes_keep_plain_ids_with_package_context",
+            "status": "passed",
+            "duration_ms": null
+          },
+          {
+            "test_id": "libtest:package_aware_libtest:tests/package_aware_libtest.rs:recorded_capture_and_workspace_index_agree",
+            "status": "passed",
+            "duration_ms": null
+          },
+          {
+            "test_id": "libtest:package_aware_libtest:tests/package_aware_libtest.rs:rename_detection_never_picks_a_package_for_an_ambiguous_plain_link",
+            "status": "passed",
+            "duration_ms": null
+          }
+        ],
+        "test_ids": [
+          "libtest:living_spec:src/lib.rs:core::test_results::package_tests::unique_outcomes_keep_plain_ids_with_package_context",
+          "libtest:package_aware_libtest:tests/package_aware_libtest.rs:recorded_capture_and_workspace_index_agree",
+          "libtest:package_aware_libtest:tests/package_aware_libtest.rs:rename_detection_never_picks_a_package_for_an_ambiguous_plain_link"
+        ],
+        "depends_on": [],
+        "receipt_digest": "sha256:4356a7065b08a30d0537af13b44f5c80782bedb6facf73cda044c6c5ef454a51"
       }
     }
   },
   "schema": "living-spec.status/v1",
-  "commit": "b4f6f92047c454e95f08a68cc06d0c0b09a3cd06",
+  "commit": "ec59e6a464f1a5df827c174a75bce61e45fc47c6",
   "audit": "fresh",
   "human_overrides": 0,
   "statuses": [
@@ -739,77 +768,10 @@
         }
       ],
       "mutation": {
-        "state": "survived",
+        "state": "stale",
         "waived": 0,
         "signed_off": 0,
-        "survivors": [
-          {
-            "id": "m-a39d724fb0c4",
-            "file": "src/core/test_identity.rs",
-            "function": "resolve_link_with_identities",
-            "line": 101,
-            "ordinal": 48,
-            "operator": "cmp_flip",
-            "original": "==",
-            "replacement": "!=",
-            "outcome": "survived"
-          },
-          {
-            "id": "m-5fb288f0a0c0",
-            "file": "src/core/test_identity.rs",
-            "function": "resolve_link_with_identities",
-            "line": 121,
-            "ordinal": 189,
-            "operator": "bool_swap",
-            "original": "&&",
-            "replacement": "||",
-            "outcome": "survived"
-          },
-          {
-            "id": "m-c62504b4817d",
-            "file": "src/core/test_identity.rs",
-            "function": "resolve_link_with_identities",
-            "line": 107,
-            "ordinal": 80,
-            "operator": "cmp_flip",
-            "original": "==",
-            "replacement": "!=",
-            "outcome": "survived"
-          },
-          {
-            "id": "m-1e20852ab841",
-            "file": "src/core/test_identity.rs",
-            "function": "resolve_link_with_identities",
-            "line": 114,
-            "ordinal": 113,
-            "operator": "cmp_flip",
-            "original": "==",
-            "replacement": "!=",
-            "outcome": "survived"
-          },
-          {
-            "id": "m-7753246a4d14",
-            "file": "src/core/test_identity.rs",
-            "function": "resolve_link_with_identities",
-            "line": 121,
-            "ordinal": 184,
-            "operator": "cmp_flip",
-            "original": "==",
-            "replacement": "!=",
-            "outcome": "survived"
-          },
-          {
-            "id": "m-a24e25cad52e",
-            "file": "src/core/test_identity.rs",
-            "function": "resolve_link_with_identities",
-            "line": 121,
-            "ordinal": 194,
-            "operator": "cmp_flip",
-            "original": "==",
-            "replacement": "!=",
-            "outcome": "survived"
-          }
-        ]
+        "survivors": []
       }
     },
     {
@@ -883,6 +845,39 @@
       ],
       "mutation": {
         "state": "unsupported",
+        "waived": 0,
+        "signed_off": 0,
+        "survivors": []
+      }
+    },
+    {
+      "id": "LS-034",
+      "badge": "proven",
+      "reasons": [
+        "link_challenged"
+      ],
+      "tests": [
+        {
+          "test_id": "libtest:package_aware_libtest:tests/package_aware_libtest.rs:recorded_capture_and_workspace_index_agree",
+          "status": "passed",
+          "duration_ms": null,
+          "admissible": false
+        },
+        {
+          "test_id": "libtest:package_aware_libtest:tests/package_aware_libtest.rs:rename_detection_never_picks_a_package_for_an_ambiguous_plain_link",
+          "status": "passed",
+          "duration_ms": null,
+          "admissible": false
+        },
+        {
+          "test_id": "libtest:living_spec:src/lib.rs:core::test_results::package_tests::unique_outcomes_keep_plain_ids_with_package_context",
+          "status": "passed",
+          "duration_ms": null,
+          "admissible": true
+        }
+      ],
+      "mutation": {
+        "state": "not_run",
         "waived": 0,
         "signed_off": 0,
         "survivors": []

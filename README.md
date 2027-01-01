@@ -6,7 +6,7 @@
 
 ## Download
 
-The first release, 1.0.0, is being prepared and is not published yet. When it is, its disk image will be on the [releases page](https://github.com/saagpatel/SpecCompanion/releases), built for **Apple silicon Macs** (M1 or newer), signed and sent to Apple for approval. Each release will list a SHA-256 checksum; `shasum -a 256 <file>` should print the same one. macOS may still ask you to confirm the first time you open an app downloaded from the internet.
+The first release, 1.0.0, is being prepared and is not published yet. When it is, its disk image will be on the [releases page](https://github.com/saagpatel/SpecCompanion/releases), built for **Apple silicon Macs** (M1 or newer) running **macOS 15 or newer**, signed and sent to Apple for approval. Each release will list a SHA-256 checksum; `shasum -a 256 <file>` should print the same one. macOS may still ask you to confirm the first time you open an app downloaded from the internet.
 
 On an Intel Mac, Windows or Linux, build it from source (see Build from source below).
 

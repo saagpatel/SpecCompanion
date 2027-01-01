@@ -26,7 +26,7 @@ pre{white-space:pre-wrap;background:#fff;border:1px solid #ccc;padding:.8rem}
 <body>
 <header>
 <h1>Living spec</h1>
-<p class="counts" data-scored="true" data-proven="33" data-broken="0" data-unproven="0" data-qualified="0" data-unscored="0" data-stale="0" data-proven-pct="100.0">proven 33 · broken 0 · unproven 0 · qualified 0 · of which mutation-checked 2 · proven 100.0%</p>
+<p class="counts" data-scored="true" data-proven="34" data-broken="0" data-unproven="0" data-qualified="0" data-unscored="0" data-stale="0" data-proven-pct="100.0">proven 34 · broken 0 · unproven 0 · qualified 0 · of which mutation-checked 2 · proven 100.0%</p>
 </header>
 <section id="requirements">
 <h2>Requirements</h2>
@@ -155,7 +155,7 @@ pre{white-space:pre-wrap;background:#fff;border:1px solid #ccc;padding:.8rem}
 </ul>
 </div></details>
 <details class="line" data-requirement="LS-008" data-badge="proven">
-<summary><span class="badge badge-proven">proven</span> <span class="mutation-survivor">mutation survivor</span> <details class="mutation-survivors"><summary>Surviving mutants</summary><ul><li><code>src/core/test_identity.rs:101</code> cmp_flip</li><li><code>src/core/test_identity.rs:121</code> bool_swap</li><li><code>src/core/test_identity.rs:107</code> cmp_flip</li><li><code>src/core/test_identity.rs:114</code> cmp_flip</li><li><code>src/core/test_identity.rs:121</code> cmp_flip</li><li><code>src/core/test_identity.rs:121</code> cmp_flip</li></ul></details> <span class="req-text">The resolver leaves ambiguous rename matches unresolved.</span> <code class="req-id">LS-008</code></summary>
+<summary><span class="badge badge-proven">proven</span> <span class="mutation-note muted">mutation: stale</span> <span class="req-text">The resolver leaves ambiguous rename matches unresolved.</span> <code class="req-id">LS-008</code></summary>
 <div class="drill">
 <h3>Linked tests</h3>
 <ul>
@@ -240,6 +240,33 @@ pre{white-space:pre-wrap;background:#fff;border:1px solid #ccc;padding:.8rem}
 <h3>Reasons</h3>
 <ul>
 <li>none</li>
+</ul>
+</div></details>
+<details class="line" data-requirement="LS-034" data-badge="proven">
+<summary><span class="badge badge-proven">proven</span> <span class="req-text">The recorded libtest capture and workspace index qualify whole-ID collisions by package and keep unique IDs plain. Rename detection leaves a link to an ambiguous plain ID unresolved.</span> <code class="req-id">LS-034</code></summary>
+<div class="drill">
+<h3>Linked tests</h3>
+<ul>
+<li><code>libtest:package_aware_libtest:tests/package_aware_libtest.rs:recorded_capture_and_workspace_index_agree</code> <span class="test-status">passed</span></li>
+<li><code>libtest:package_aware_libtest:tests/package_aware_libtest.rs:rename_detection_never_picks_a_package_for_an_ambiguous_plain_link</code> <span class="test-status">passed</span></li>
+<li><code>libtest:living_spec:src/lib.rs:core::test_results::package_tests::unique_outcomes_keep_plain_ids_with_package_context</code> <span class="test-status">passed</span></li>
+</ul>
+<h3>Auditor notes</h3>
+<ul>
+<li>unsupported test shape: assertion expression</li>
+<li>Link automatically re-audited against current source.</li>
+<li>unsupported test shape: statement is not a supported binding, call, or assertion</li>
+<li>unsupported test shape: binding (requires one unannotated identifier and a supported expression)</li>
+<li>unsupported test shape: statement is not a supported binding, call, or assertion</li>
+<li>unsupported test shape: statement is not a supported binding, call, or assertion</li>
+<li>unsupported test shape: statement is not a supported binding, call, or assertion</li>
+<li>Link automatically re-audited against current source.</li>
+<li>A supported non-placeholder assertion touches requirement terms and required numeric inputs.</li>
+<li>Link automatically re-audited against current source.</li>
+</ul>
+<h3>Reasons</h3>
+<ul>
+<li>link_challenged — the auditor challenged the linked test.</li>
 </ul>
 </div></details>
 <details class="line" data-requirement="LS-013" data-badge="proven">

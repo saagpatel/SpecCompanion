@@ -6,11 +6,17 @@
 
 ## Download
 
-Get the disk image from the [latest release](https://github.com/saagpatel/SpecCompanion/releases/latest), open it and drag Spec Companion to Applications. It is signed and approved by Apple, so it opens without a warning. Each release lists a SHA-256 checksum; `shasum -a 256 <file>` should print the same one.
+The first release, 1.0.0, is being prepared and is not published yet. When it is, its disk image will be on the [releases page](https://github.com/saagpatel/SpecCompanion/releases), built for **Apple silicon Macs** (M1 or newer), signed and sent to Apple for approval. Each release will list a SHA-256 checksum; `shasum -a 256 <file>` should print the same one. macOS may still ask you to confirm the first time you open an app downloaded from the internet.
 
-It is built for **Apple silicon Macs** (M1 or newer). On an Intel Mac, Windows or Linux, build it from source (see Build from source below).
+On an Intel Mac, Windows or Linux, build it from source (see Build from source below).
 
-To try it, download `spec-companion-sample.zip` from the same release and unzip it. In the app, create a project that points at the unzipped `py-unittest` folder, add its `requirements.md` as the spec, link the one test it finds, run it with the isolated profile, and the requirement should come out `VERIFIED`.
+To try it, use the small sample project in `fixtures/dogfood/py-unittest` (the release will also carry it as `spec-companion-sample.zip`). Python evidence reaches `VERIFIED` only when the test runs in the isolated profile, and that profile needs a Python environment outside the project that you trust once:
+
+1. In Terminal, make one: `python3 -m venv ~/spec-companion-venv`.
+2. In the app, create a project that points at the sample folder and upload its `requirements.md` as the spec.
+3. Link the test the app finds for the requirement.
+4. On the Run Tests page, type the venv folder under External environment root, choose "macOS isolated (fail closed)" and press Trust runtime.
+5. Run the test. The requirement should come out `VERIFIED`.
 
 ### What a check needs
 

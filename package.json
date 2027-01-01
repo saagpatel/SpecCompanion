@@ -23,7 +23,7 @@
     "privacy:check": "node --test scripts/privacy/shipped.test.mjs scripts/privacy/outbound-scan.test.mjs",
     "ui:test:visual": "playwright test tests/ui --grep @visual",
     "ui:test:a11y": "playwright test tests/ui --grep @a11y",
-    "release:versions": "node scripts/release/check-versions.mjs && node --test scripts/release/check-versions.test.mjs scripts/release/release-mac.test.mjs",
+    "release:versions": "node scripts/release/check-versions.mjs && node --test scripts/release/check-versions.test.mjs scripts/release/release-mac.test.mjs scripts/release/release-helpers.test.mjs",
     "ui:test:lighthouse-ready": "node --test scripts/lighthouse/ready-pattern.test.mjs scripts/lighthouse/upload-target.test.mjs",
     "ui:test:perf-compare": "node --test scripts/perf/compare-metric.test.mjs scripts/perf/measure-build-time.test.mjs",
     "ui:test:lighthouse": "pnpm build && lhci autorun --config=.lighthouserc.json",

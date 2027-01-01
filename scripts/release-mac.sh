@@ -9,6 +9,7 @@
 #   APPLE_API_KEY           the App Store Connect key id
 #   APPLE_API_KEY_PATH      the path to that key's .p8 file
 #
+# It builds into a fresh folder of its own, so nothing left by an earlier build can be picked up.
 # Output goes to src-tauri/target/release-artifacts/: the disk image, its checksum and the sample.
 set -euo pipefail
 
@@ -37,13 +38,24 @@ commit=$(git rev-parse --short HEAD)
 echo "Building Spec Companion $version from $commit"
 
 pnpm install --frozen-lockfile
+
+# A folder of its own, emptied first, whatever CARGO_TARGET_DIR says in the environment.
+rm -rf src-tauri/target/release-build
+export CARGO_TARGET_DIR="$root/src-tauri/target/release-build"
 pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
 
-bundle="src-tauri/target/aarch64-apple-darwin/release/bundle"
-app="$bundle/macos/Spec Companion.app"
-dmg=$(find "$bundle/dmg" -name '*.dmg' -type f | head -n 1)
-[[ -d "$app" ]] || fail "the app was not built"
-[[ -n "$dmg" ]] || fail "the disk image was not built"
+dmg=$(bash scripts/release/select-dmg.sh "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/dmg" "$version")
+
+# Check the app inside the disk image that will be published, not a separate copy of it.
+mount_point=$(mktemp -d)
+cleanup() {
+  hdiutil detach "$mount_point" -quiet 2>/dev/null || true
+  rmdir "$mount_point" 2>/dev/null || true
+}
+trap cleanup EXIT
+hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_point" -quiet
+app="$mount_point/Spec Companion.app"
+[[ -d "$app" ]] || fail "the disk image does not hold Spec Companion.app"
 
 echo "Checking the signature"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -58,8 +70,8 @@ out="$root/src-tauri/target/release-artifacts"
 cp "$dmg" "$out/"
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
 
-# The sample is a tiny Python project. It needs only python3 and its built-in unittest.
-(cd fixtures/dogfood && find py-unittest -type f ! -name '*.pyc' ! -path '*/__pycache__/*' | LC_ALL=C sort | zip -q -X "$out/spec-companion-sample.zip" -@)
+# The sample is a tiny Python project made from committed files only.
+bash scripts/release/make-sample-zip.sh "$out/spec-companion-sample.zip"
 
 echo
 echo "Done. Version $version, commit $commit:"

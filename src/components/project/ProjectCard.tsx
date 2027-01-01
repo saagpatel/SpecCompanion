@@ -11,31 +11,39 @@ export function ProjectCard({ project }: Props) {
   return (
     <Link
       to={`/project/${project.id}`}
-      className="block rounded-xl border border-border bg-surface-alt p-5 hover:bg-surface-hover transition-colors"
+      className="border-border bg-surface-alt hover:bg-surface-hover block rounded-xl border p-5 transition-colors"
     >
-      <div className="flex items-start justify-between">
-        <div>
-          <h3 className="font-semibold text-text">{project.name}</h3>
-          <p className="text-xs text-text-muted mt-1 truncate max-w-xs">
-            {project.codebase_path}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-text font-semibold break-words">{project.name}</h3>
+          {/* Right-to-left on the outside puts the ellipsis at the start, so the folder name stays
+              readable. The inner <bdi> keeps the path itself in its normal order. */}
+          <p
+            dir="rtl"
+            title={project.codebase_path}
+            className="text-text-muted mt-1 truncate text-left text-xs"
+          >
+            <bdi dir="ltr">{project.codebase_path}</bdi>
           </p>
         </div>
         {coverage != null && (
           <div
-            className={`text-sm font-medium px-2 py-0.5 rounded ${
+            className={`rounded px-2 py-0.5 text-sm font-medium ${
               coverage >= 80
                 ? "bg-success/20 text-success"
                 : coverage >= 50
-                ? "bg-warning/20 text-warning"
-                : "bg-danger/20 text-danger"
+                  ? "bg-warning/20 text-warning"
+                  : "bg-danger/20 text-danger"
             }`}
           >
             {coverage.toFixed(0)}%
           </div>
         )}
       </div>
-      <div className="flex gap-4 mt-3 text-xs text-text-muted">
-        <span>{project.spec_count} spec{project.spec_count !== 1 ? "s" : ""}</span>
+      <div className="text-text-muted mt-3 flex gap-4 text-xs">
+        <span>
+          {project.spec_count} spec{project.spec_count !== 1 ? "s" : ""}
+        </span>
         {project.last_run_at && (
           <span>Last run: {new Date(project.last_run_at).toLocaleDateString()}</span>
         )}

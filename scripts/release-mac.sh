@@ -50,11 +50,12 @@ mkdir "$lock" 2>/dev/null || fail "another release run is in progress. If none i
 
 stage=""
 mount_point=""
+keep_stage=""
 cleanup() {
   if [[ -n "$mount_point" ]]; then
     hdiutil detach "$mount_point" -quiet 2>/dev/null || true
   fi
-  if [[ -n "$stage" ]]; then
+  if [[ -n "$stage" && -z "$keep_stage" ]]; then
     case "$stage" in
       */spec-companion-release.*) rm -rf "$stage" ;;
     esac
@@ -98,15 +99,23 @@ cp "$dmg" "$stage/out/$image_name"
 (cd "$stage/out" && shasum -a 256 "$image_name" > "$image_name.sha256")
 bash "$release_tools/make-sample-zip.sh" "$stage/src" "$stage/out/spec-companion-sample.zip"
 
-# Publish from the private folder (still under the lock).
-rm -rf "$root/src-tauri/target/release-artifacts"
+# Publish into a new folder named by version and short commit. Nothing earlier is replaced or
+# deleted: an existing folder stops the run. The staging copy stays until the copy's checksum is
+# right, and stays for good if the copy fails.
+short_commit=${commit:0:8}
+published="$root/src-tauri/target/release-artifacts/$version-$short_commit"
 mkdir -p "$root/src-tauri/target/release-artifacts"
-cp "$stage/out/"* "$root/src-tauri/target/release-artifacts/"
+mkdir "$published" 2>/dev/null || fail "$published already exists. Nothing was replaced; move it aside if you mean to build again."
+keep_stage=1
+if ! cp "$stage/out/"* "$published/" || ! (cd "$published" && shasum -a 256 -c "$image_name.sha256" >/dev/null && [[ -s spec-companion-sample.zip ]]); then
+  fail "copying the release failed. The partial folder $published and the verified copy in $stage are left as they are."
+fi
+keep_stage=""
 
 echo
 echo "Done. Version $version, commit $commit:"
-ls -l "$root/src-tauri/target/release-artifacts"
-cat "$root/src-tauri/target/release-artifacts/$image_name.sha256"
+ls -l "$published"
+cat "$published/$image_name.sha256"
 echo
 echo "To tag exactly this commit (a step for you, not run here):"
 echo "  git tag -a v$version $commit -m \"Spec Companion $version\""

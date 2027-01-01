@@ -104,7 +104,7 @@ test("nothing after the pinned commit reads the checkout", () => {
 const realNode = spawnSync("bash", ["-c", "command -v node"], { encoding: "utf8" }).stdout.trim();
 
 // A checkout with its own helpers, plus stand-ins for pnpm and node that report where they ran.
-function orchestrationFixture() {
+function orchestrationFixture({ complete = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), "release-orch-"));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -134,7 +134,7 @@ function orchestrationFixture() {
   writeFileSync(join(repo, "package.json"), JSON.stringify({ version: "1.2.3" }));
   writeFileSync(join(repo, "public/logo.svg"), "<svg/>");
   writeFileSync(join(repo, "fixtures/dogfood/py-unittest/x.py"), "x = 1\n");
-  writeFileSync(join(repo, ".gitignore"), "*.log\n");
+  writeFileSync(join(repo, ".gitignore"), "*.log\nsrc-tauri/target\n");
   const git = (...args) =>
     spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
       encoding: "utf8",
@@ -145,10 +145,11 @@ function orchestrationFixture() {
   writeFileSync(join(repo, "public/debug.log"), "ignored local file");
   writeFileSync(join(keys, "key.p8"), "not a real key");
 
+  if (complete) writeFileSync(join(base, "mutated"), "");
   const log = join(base, "calls.log");
   writeFileSync(
     join(bin, "pnpm"),
-    `#!/bin/bash\necho "pnpm $1|$(pwd -P)|$APPLE_API_KEY_PATH|$(ls public | tr '\\n' ' ')" >> "${log}"\n[ "$1" = tauri ] && mkdir -p "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/dmg"\nexit 0\n`,
+    `#!/bin/bash\necho "pnpm $1|$(pwd -P)|$APPLE_API_KEY_PATH|$(ls public | tr '\\n' ' ')" >> "${log}"\n[ "$1" = tauri ] && mkdir -p "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/dmg"${complete ? '\n[ "$1" = tauri ] && echo image > "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/dmg/Spec Companion_1.2.3_aarch64.dmg"' : ""}\nexit 0\n`,
     { mode: 0o755 },
   );
   // The first node call after the pin changes the checkout: helpers vanish and HEAD moves.
@@ -167,6 +168,23 @@ exec "${realNode}" "$@"
 `,
     { mode: 0o755 },
   );
+  if (complete) {
+    const fake = (name, body) =>
+      writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    fake(
+      "hdiutil",
+      'if [ "$1" = attach ]; then while [ $# -gt 0 ]; do [ "$1" = -mountpoint ] && mkdir -p "$2/Spec Companion.app"; shift; done; fi; exit 0',
+    );
+    fake("defaults", "echo 1.2.3");
+    fake("codesign", "exit 0");
+    fake("spctl", "exit 0");
+    fake("xcrun", "exit 0");
+    // A copy into the published folder fails when asked to.
+    fake(
+      "cp",
+      `if [ -n "$FAKE_COPY_FAILS" ]; then case "$*" in *release-artifacts*) echo "cp: disk full" >&2; exit 1 ;; esac; fi\nexec /bin/cp "$@"`,
+    );
+  }
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     HOME: base,
@@ -237,6 +255,90 @@ test(
       assert.equal(result.status, 1);
       assert.match(result.stderr, /another release run is in progress/);
       assert.ok(readdirSync(join(f.repo, "src-tauri/target")).includes("release.lock"));
+    } finally {
+      rmSync(f.base, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "each release goes to a new folder and never replaces an earlier one",
+  { skip: !onAppleSilicon },
+  () => {
+    const f = orchestrationFixture({ complete: true });
+    try {
+      const run = () =>
+        spawnSync("bash", [join(f.repo, "scripts/release-mac.sh")], {
+          cwd: f.keys,
+          env: f.env,
+          encoding: "utf8",
+        });
+      const pinned = f.git("rev-parse", "HEAD").stdout.trim();
+      const first = run();
+      assert.equal(first.status, 0, first.stdout + first.stderr);
+      const folder = join(
+        f.repo,
+        "src-tauri/target/release-artifacts",
+        `1.2.3-${pinned.slice(0, 8)}`,
+      );
+      assert.deepEqual(readdirSync(folder).sort(), [
+        "Spec Companion_1.2.3_aarch64.dmg",
+        "Spec Companion_1.2.3_aarch64.dmg.sha256",
+        "spec-companion-sample.zip",
+      ]);
+      assert.match(first.stdout, new RegExp(`git tag -a v1.2.3 ${pinned}`));
+      const marker = join(folder, "Spec Companion_1.2.3_aarch64.dmg");
+      const before = readFileSync(marker, "utf8");
+
+      // The same commit again: refused, and the earlier folder is untouched.
+      const refused = run();
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /already exists/);
+      assert.equal(readFileSync(marker, "utf8"), before);
+
+      // A new commit gets its own new folder beside the first.
+      f.git(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "next",
+      );
+      const next = run();
+      assert.equal(next.status, 0, next.stdout + next.stderr);
+      assert.equal(readdirSync(join(f.repo, "src-tauri/target/release-artifacts")).length, 2);
+      assert.equal(readFileSync(marker, "utf8"), before);
+    } finally {
+      rmSync(f.base, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "a failing copy leaves the folder and the staging copy and names them",
+  { skip: !onAppleSilicon },
+  () => {
+    const f = orchestrationFixture({ complete: true });
+    try {
+      const result = spawnSync("bash", [join(f.repo, "scripts/release-mac.sh")], {
+        cwd: f.keys,
+        env: { ...f.env, FAKE_COPY_FAILS: "1" },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /copying the release failed/);
+      const named = /folder (\S+) and the verified copy in (\S+) are left/.exec(result.stderr);
+      assert.ok(named, result.stderr);
+      assert.ok(readdirSync(named[1]) !== undefined, "the partial folder is left");
+      const staged = readdirSync(join(named[2], "out"));
+      assert.ok(
+        staged.includes("Spec Companion_1.2.3_aarch64.dmg.sha256"),
+        "the staging copy is kept",
+      );
     } finally {
       rmSync(f.base, { recursive: true, force: true });
     }

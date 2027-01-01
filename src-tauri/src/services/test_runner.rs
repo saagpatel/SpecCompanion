@@ -155,7 +155,7 @@ pub fn run_jest_test_with_config(
         ])
         .env(
             "PATH",
-            safe_path(&paths.root, &[runner.parent().unwrap_or(&paths.root)]),
+            safe_path(&paths.root, Some(runner.parent().unwrap_or(&paths.root))),
         )
         .env("NO_COLOR", "1");
     spawn_bounded(command, &paths.root, config, "Jest")
@@ -189,7 +189,7 @@ fn run_pytest_test_with_runtime_config(
     ];
     let mut run = python_command(&python, &args, &paths.root, capability_profile)?;
     run.command
-        .env("PATH", safe_path(&paths.root, &[]))
+        .env("PATH", safe_path(&paths.root, None))
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("NO_COLOR", "1");
@@ -231,7 +231,7 @@ pub fn run_vitest_test_with_config(
         ])
         .env(
             "PATH",
-            safe_path(&paths.root, &[runner.parent().unwrap_or(&paths.root)]),
+            safe_path(&paths.root, Some(runner.parent().unwrap_or(&paths.root))),
         )
         .env("NO_COLOR", "1")
         .env("CI", "1");
@@ -276,7 +276,7 @@ fn run_unittest_test_with_runtime_config(
     ];
     let mut run = python_command(&python, &args, &paths.root, capability_profile)?;
     run.command
-        .env("PATH", safe_path(&paths.root, &[]))
+        .env("PATH", safe_path(&paths.root, None))
         .env("PYTHONPATH", python_path)
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -554,19 +554,14 @@ fn join_output(handle: Option<std::thread::JoinHandle<(Vec<u8>, bool)>>) -> (Str
 }
 
 fn find_allowed_python(project_root: &Path) -> Option<PathBuf> {
+    // Apple's stub exists only on macOS. Elsewhere the first Python on the PATH wins, as before.
+    let stub = cfg!(target_os = "macos").then(|| Path::new("/usr/bin/python3"));
     pick_python(
         &safe_path_entries(project_root),
         project_root,
-        Path::new("/usr/bin/python3"),
+        stub,
         &|| {
-            if cfg!(target_os = "macos") {
-                selected_developer_directory(
-                    Path::new("/usr/bin/xcode-select"),
-                    Duration::from_secs(2),
-                )
-            } else {
-                None
-            }
+            selected_developer_directory(Path::new("/usr/bin/xcode-select"), Duration::from_secs(2))
         },
     )
 }
@@ -579,10 +574,10 @@ fn find_allowed_python(project_root: &Path) -> Option<PathBuf> {
 fn pick_python(
     directories: &[PathBuf],
     project_root: &Path,
-    stub: &Path,
+    stub: Option<&Path>,
     selection: &dyn Fn() -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    let stub = std::fs::canonicalize(stub).unwrap_or_else(|_| stub.to_path_buf());
+    let stub = stub.map(|stub| std::fs::canonicalize(stub).unwrap_or_else(|_| stub.to_path_buf()));
     let mut fallback: Option<PathBuf> = None;
     for directory in directories {
         for name in ["python3", "python"] {
@@ -596,7 +591,7 @@ fn pick_python(
             if canonical.starts_with(project_root) {
                 continue;
             }
-            if canonical != stub {
+            if stub.as_ref() != Some(&canonical) {
                 return Some(canonical);
             }
             match selection() {
@@ -754,29 +749,45 @@ fn hash_file_into(hasher: &mut Sha256, path: &Path, limit: u64) -> Result<(), St
     Ok(())
 }
 
-fn safe_path(project_root: &Path, prepend: &[&Path]) -> std::ffi::OsString {
-    let mut entries: Vec<PathBuf> = prepend.iter().map(|entry| entry.to_path_buf()).collect();
+fn safe_path(project_root: &Path, prepend: Option<&Path>) -> std::ffi::OsString {
+    let mut entries = Vec::new();
+    if let Some(prepend) = prepend {
+        entries.push(prepend.to_path_buf());
+    }
     entries.extend(safe_path_entries(project_root));
     std::env::join_paths(entries).unwrap_or_default()
 }
 
 /// Folders that hold developer tools on a Mac. A program opened by double click gets only
-/// the system's short PATH, so Homebrew's folders are added after whatever PATH it has.
-const STANDARD_TOOL_DIRECTORIES: [&str; 4] =
-    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+/// the system's short PATH, so Homebrew's folders are added after whatever PATH it has. Only
+/// on macOS: elsewhere the search is exactly the inherited PATH.
+const MAC_TOOL_DIRECTORIES: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
 
 fn safe_path_entries(project_root: &Path) -> Vec<PathBuf> {
-    path_entries(std::env::var_os("PATH"), project_root)
+    let standard: &[&str] = if cfg!(target_os = "macos") {
+        &MAC_TOOL_DIRECTORIES
+    } else {
+        &[]
+    };
+    path_entries(std::env::var_os("PATH"), project_root, standard)
 }
 
-/// Keeps the rule that a folder inside the checked project is never searched.
-fn path_entries(path: Option<std::ffi::OsString>, project_root: &Path) -> Vec<PathBuf> {
+/// The inherited PATH entries, minus relative ones and any inside the checked project, then
+/// the given standard folders. (The runner's own folder, put first by `safe_path`, is the one
+/// deliberate exception and is unchanged.)
+fn path_entries(
+    path: Option<std::ffi::OsString>,
+    project_root: &Path,
+    standard: &[&str],
+) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = Vec::new();
     let from_environment = path
         .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
         .unwrap_or_default();
-    let standard = STANDARD_TOOL_DIRECTORIES.iter().map(PathBuf::from);
-    for entry in from_environment.into_iter().chain(standard) {
+    for entry in from_environment
+        .into_iter()
+        .chain(standard.iter().map(PathBuf::from))
+    {
         if entry.is_absolute() && !entry.starts_with(project_root) && !entries.contains(&entry) {
             entries.push(entry);
         }
@@ -1251,7 +1262,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn tool_search_includes_homebrew_when_the_app_has_no_path() {
-        let entries = path_entries(None, Path::new("/work/project"));
+        let entries = path_entries(None, Path::new("/work/project"), &MAC_TOOL_DIRECTORIES);
         assert!(entries.contains(&PathBuf::from("/opt/homebrew/bin")));
         assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
         assert!(entries.iter().all(|entry| entry.is_absolute()));
@@ -1259,10 +1270,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn tool_search_adds_nothing_outside_macos() {
+        let given = std::env::join_paths(["/custom/bin", "/usr/bin"]).unwrap();
+        let entries = path_entries(Some(given), Path::new("/work/project"), &[]);
+        assert_eq!(
+            entries,
+            vec![PathBuf::from("/custom/bin"), PathBuf::from("/usr/bin")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn tool_search_keeps_the_given_path_first_without_repeats() {
         let given =
             std::env::join_paths(["/custom/bin", "/usr/local/bin", "relative/bin"]).unwrap();
-        let entries = path_entries(Some(given), Path::new("/work/project"));
+        let entries = path_entries(
+            Some(given),
+            Path::new("/work/project"),
+            &MAC_TOOL_DIRECTORIES,
+        );
         assert_eq!(entries[0], PathBuf::from("/custom/bin"));
         assert_eq!(entries[1], PathBuf::from("/usr/local/bin"));
         assert_eq!(
@@ -1277,16 +1303,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn tool_search_still_refuses_folders_inside_the_checked_project() {
+    fn tool_search_still_refuses_inherited_folders_inside_the_checked_project() {
         let given =
             std::env::join_paths(["/work/project/tools", "/work/project/node_modules/.bin"])
                 .unwrap();
-        let entries = path_entries(Some(given), Path::new("/work/project"));
+        let entries = path_entries(
+            Some(given),
+            Path::new("/work/project"),
+            &MAC_TOOL_DIRECTORIES,
+        );
         assert!(entries
             .iter()
             .all(|entry| !entry.starts_with("/work/project")));
         // A project that holds the standard folders themselves loses them too.
-        let inside = path_entries(None, Path::new("/opt/homebrew"));
+        let inside = path_entries(None, Path::new("/opt/homebrew"), &MAC_TOOL_DIRECTORIES);
         assert!(!inside.contains(&PathBuf::from("/opt/homebrew/bin")));
     }
 
@@ -1388,7 +1418,7 @@ mod tests {
         let chosen = pick_python(
             &[folders.usr_bin.clone(), folders.local_bin.clone()],
             &folders.project,
-            &stub,
+            Some(&stub),
             &unknown,
         );
         assert_eq!(chosen, Some(folders.local_bin.join("python3")));
@@ -1403,7 +1433,7 @@ mod tests {
         let chosen = pick_python(
             &[folders.usr_bin.clone(), folders.local_bin.clone()],
             &folders.project,
-            &stub,
+            Some(&stub),
             &|| None,
         );
         assert_eq!(chosen, Some(stub));
@@ -1419,15 +1449,24 @@ mod tests {
         let empty = fixture.root.join("empty-developer-dir");
         fs::create_dir_all(&empty).expect("empty");
         assert_eq!(
-            pick_python(&dirs, &folders.project, &stub, &|| Some(empty.clone())),
+            pick_python(&dirs, &folders.project, Some(&stub), &|| Some(
+                empty.clone()
+            )),
             Some(folders.local_bin.join("python3"))
         );
-        let only_stub = python_folders(&Fixture::new(), true, false);
+        // Kept alive until the assertion, and the stub is checked to exist when it is judged.
+        let only_fixture = Fixture::new();
+        let only_stub = python_folders(&only_fixture, true, false);
+        let only_stub_path = only_stub.usr_bin.join("python3");
+        assert!(
+            only_stub_path.is_file(),
+            "the stub exists when it is judged"
+        );
         assert_eq!(
             pick_python(
                 &[only_stub.usr_bin.clone()],
                 &only_stub.project,
-                &only_stub.usr_bin.join("python3"),
+                Some(&only_stub_path),
                 &|| Some(empty.clone())
             ),
             None
@@ -1436,8 +1475,25 @@ mod tests {
         fs::create_dir_all(xcode.join("usr/bin")).expect("xcode");
         fs::write(xcode.join("usr/bin/python3"), "").expect("python");
         assert_eq!(
-            pick_python(&dirs, &folders.project, &stub, &|| Some(xcode.clone())),
+            pick_python(&dirs, &folders.project, Some(&stub), &|| Some(
+                xcode.clone()
+            )),
             Some(stub)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_stub_the_first_python_on_the_path_wins() {
+        let fixture = Fixture::new();
+        let folders = python_folders(&fixture, true, true);
+        // /usr/bin/python3 is an ordinary interpreter here and must not be second-guessed.
+        let chosen = pick_python(
+            &[folders.usr_bin.clone(), folders.local_bin.clone()],
+            &folders.project,
+            None,
+            &|| panic!("the developer selection must not be consulted"),
+        );
+        assert_eq!(chosen, Some(folders.usr_bin.join("python3")));
     }
 }

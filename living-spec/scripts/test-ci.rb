@@ -250,6 +250,67 @@ def refresh_records_broken_status
   end
 end
 
+def saved_score_must_match_a_fresh_one
+  workflow = YAML.load_file(WORKFLOW)
+  steps = workflow.fetch('jobs').fetch('score').fetch('steps')
+  compare = steps.find { |step| step['name'] == 'Compare saved score' }
+  assert(compare, 'workflow compares the saved score')
+  assert(!compare['continue-on-error'], 'a stale saved score fails the job')
+  assert(compare.fetch('run').include?('living-spec/scripts/compare-saved-score.rb'), 'workflow delegates to the tested script')
+  assert(compare.fetch('run').include?('living-spec/living-spec/status.json'), 'workflow compares the committed status')
+  assert(compare.fetch('run').include?('living-spec-score/score/spec/status.json'), 'workflow compares against the fresh isolated status')
+  assert(steps.index(compare) > steps.index { |step| step['name'] == 'Score living spec' }, 'comparison runs after scoring')
+
+  script = File.join(ROOT, 'living-spec/scripts/compare-saved-score.rb')
+  Dir.mktmpdir('living-spec-compare-regression') do |tmp|
+    entry = lambda do |revision, tests, badge|
+      [{ 'revision' => revision, 'test_ids' => tests }, { 'badge' => badge }]
+    end
+    build = lambda do |requirements, tool: '0.1.0', commit: 'a', extra: {}|
+      {
+        'commit' => commit,
+        'inputs' => { 'tool_version' => tool, 'results_digest' => extra['digest'] || 'x',
+                      'requirements' => requirements.transform_values { |(input, _)| input.merge('outcomes' => [{ 'duration_ms' => extra['ms'] }]) } },
+        'statuses' => requirements.map { |id, (_, status)| status.merge('id' => id, 'mutation' => extra['mutation']) }
+      }
+    end
+    write = lambda do |name, status|
+      path = File.join(tmp, name)
+      File.write(path, JSON.pretty_generate(status))
+      path
+    end
+    run = lambda do |saved, fresh|
+      out, status = Open3.capture2e(RbConfig.ruby, script, saved, fresh)
+      [status.exitstatus, out]
+    end
+    base = { 'LS-001' => entry.call('r1', %w[t2 t1], 'proven'), 'LS-002' => entry.call('r2', %w[t3], 'proven') }
+    saved = write.call('saved.json', build.call(base, extra: { 'ms' => 5, 'digest' => 'one', 'mutation' => { 'state' => 'killed' } }))
+
+    same_but_noisy = write.call('noisy.json', build.call({ 'LS-002' => base['LS-002'], 'LS-001' => entry.call('r1', %w[t1 t2], 'proven') }, commit: 'b', extra: { 'ms' => 90, 'digest' => 'two', 'mutation' => nil }))
+    code, out = run.call(saved, same_but_noisy)
+    assert(code.zero?, "timings, commit, result bytes and mutation fields do not matter: #{out}")
+
+    cases = {
+      'changed requirement' => [base.merge('LS-002' => entry.call('r9', %w[t3], 'proven')), 'LS-002: requirement text changed'],
+      'added requirement' => [base.merge('LS-003' => entry.call('r3', %w[t4], 'proven')), 'LS-003: new'],
+      'removed requirement' => [base.reject { |id, _| id == 'LS-002' }, 'LS-002: removed'],
+      'changed link' => [base.merge('LS-001' => entry.call('r1', %w[t1], 'proven')), 'LS-001: linked tests changed'],
+      'changed color' => [base.merge('LS-001' => entry.call('r1', %w[t2 t1], 'broken')), 'LS-001: badge was proven, now broken']
+    }
+    cases.each do |name, (requirements, expected)|
+      fresh = write.call("#{name.tr(' ', '-')}.json", build.call(requirements))
+      code, out = run.call(saved, fresh)
+      assert(code == 1, "#{name} turns the check red")
+      assert(out.include?(expected), "#{name} says what changed: #{out}")
+      assert(out.include?('make living-spec-refresh'), "#{name} names the refresh command")
+    end
+    code, out = run.call(saved, write.call('tool.json', build.call(base, tool: '0.2.0')))
+    assert(code == 1 && out.include?('tool version') && out.include?('make living-spec-refresh'), 'a new tool version needs a refresh')
+    code, out = run.call(saved, File.join(tmp, 'missing.json'))
+    assert(code == 1 && out.include?('make living-spec-refresh'), 'an unreadable score fails and names the refresh command')
+  end
+end
+
 score_ready_requires_successful_complete_score
 puts 'score_ready_requires_successful_complete_score passed.'
 mutation_job_is_manual_and_uploads_evidence
@@ -258,3 +319,5 @@ mutation_binding_report_is_informational
 puts 'mutation_binding_report_is_informational passed.'
 refresh_records_broken_status
 puts 'refresh_records_broken_status passed.'
+saved_score_must_match_a_fresh_one
+puts 'saved_score_must_match_a_fresh_one passed.'

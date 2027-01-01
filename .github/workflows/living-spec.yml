@@ -105,6 +105,13 @@ jobs:
           "$GITHUB_WORKSPACE/living-spec/test-output.txt"
           "$RUNNER_TEMP/living-spec-score"
           "$RUNNER_TEMP/living-spec-diagnostics"
+      - name: Compare saved score
+        id: saved
+        if: ${{ !cancelled() && steps.score.outputs.score_ready == 'true' }}
+        run: >-
+          ruby living-spec/scripts/compare-saved-score.rb
+          living-spec/living-spec/status.json
+          "$RUNNER_TEMP/living-spec-score/score/spec/status.json"
       - name: Record diagnostics
         if: ${{ always() }}
         env:
@@ -114,6 +121,7 @@ jobs:
           CLIPPY_OUTCOME: ${{ steps.clippy.outcome }}
           TESTS_OUTCOME: ${{ steps.tests.outcome }}
           SCORE_OUTCOME: ${{ steps.score.outcome }}
+          SAVED_OUTCOME: ${{ steps.saved.outcome }}
         run: |
           mkdir -p "$RUNNER_TEMP/living-spec-diagnostics"
           if [ -f living-spec/test-output.txt ]; then
@@ -128,6 +136,7 @@ jobs:
             printf 'Clippy: %s\n' "$CLIPPY_OUTCOME"
             printf 'Tests: %s\n' "$TESTS_OUTCOME"
             printf 'Scoring: %s\n' "$SCORE_OUTCOME"
+            printf 'Saved score: %s\n' "$SAVED_OUTCOME"
           } >> "$RUNNER_TEMP/living-spec-diagnostics/workflow-outcomes.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && steps.score.outputs.score_ready == 'true' }}

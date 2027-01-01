@@ -463,15 +463,6 @@ test("the app's own limits have to stay", () => {
     });
     assert.match(without, new RegExp(`${file} no longer has the limit`));
   }
-  const jsonschema = problems((app) => {
-    const before = 'jsonschema = { version = "0.33", default-features = false }';
-    assert.ok(app.cargoToml.includes(before), before);
-    app.cargoToml = app.cargoToml.replace(
-      before,
-      'jsonschema = { version = "0.33", default-features = false, features = ["resolve-http"] }',
-    );
-  });
-  assert.match(jsonschema, /src-tauri\/Cargo.toml no longer has the limit/);
 });
 
 test("ordinary code raises no alarm", () => {

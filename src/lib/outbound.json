@@ -17,7 +17,7 @@
       "src-tauri/src/services/llm_generator.rs": 9
     },
     "programs": {
-      "src-tauri/src/services/test_runner.rs": 11
+      "src-tauri/src/services/test_runner.rs": 12
     },
     "links": {
       "src/components/layout/ErrorBoundary.tsx": 1,

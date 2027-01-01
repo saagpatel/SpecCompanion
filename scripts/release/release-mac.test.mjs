@@ -1,7 +1,7 @@
 // The release script must stop before building when the tree is dirty or the Apple settings are missing.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -72,5 +72,22 @@ test("a failing git status stops the release", { skip: !onAppleSilicon }, () => 
     assert.match(result.stderr, /git status failed/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("nothing after the pinned commit reads HEAD or the working tree's version", () => {
+  const text = readFileSync(script, "utf8");
+  const below = text.slice(text.indexOf("commit=$(git rev-parse"));
+  assert.ok(below.length > 0);
+  const afterPin = below.split("\n").slice(1).join("\n");
+  assert.doesNotMatch(afterPin, /\bHEAD\b/);
+  assert.doesNotMatch(afterPin, /git rev-parse/);
+  assert.doesNotMatch(afterPin, /package\.json"\)\.version/);
+  for (const helper of ["export-commit.sh", "make-sample-zip.sh", "build-from-archive.sh"]) {
+    const code = readFileSync(new URL(`./${helper}`, import.meta.url), "utf8")
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("#"))
+      .join("\n");
+    assert.doesNotMatch(code, /\bHEAD\b/, helper);
   }
 });

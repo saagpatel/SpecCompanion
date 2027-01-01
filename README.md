@@ -25,7 +25,7 @@ Spec Companion runs the tests that already exist in your project, so the tool th
 - **JavaScript or TypeScript tests** need [Node.js](https://nodejs.org) (or `brew install node`) and your project's own Jest or Vitest in its `node_modules`. Run your package manager's install in the project first.
 - **Python tests** need `python3`. A new Mac has none until you install Python from [python.org](https://www.python.org/downloads/) or Homebrew, or run `xcode-select --install` in Terminal for Apple's command line tools. `unittest` is built in. PyTest needs a Python environment that has `pytest` installed.
 
-The app looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. When Node or Python is missing it says which one. Node installed only through a version manager such as nvm, fnm or Volta is not found when the app is opened from the Dock or Finder; install it with Homebrew or from nodejs.org instead. The app only checks that a Node.js is installed; which `node` your project's own Jest or Vitest launcher then runs is up to that launcher, so a project that ships its own `node` may use it.
+The app looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. When no Python is found it says so and how to get one. Node installed only through a version manager such as nvm, fnm or Volta is not found when the app is opened from the Dock or Finder; install it with Homebrew or from nodejs.org instead.
 
 ### Known limits
 

@@ -34,14 +34,16 @@ for name in APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_
 done
 [[ -f "$APPLE_API_KEY_PATH" ]] || fail "APPLE_API_KEY_PATH does not point to a file"
 
-node scripts/release/check-versions.mjs
-version=$(node -p 'require("./package.json").version')
-commit=$(git rev-parse --short HEAD)
+# Resolve the commit once. Every step below gets this full sha and none reads HEAD or the
+# working tree again, so the signed app, the sample and the printed source name the same commit.
+commit=$(git rev-parse --verify "HEAD^{commit}") || fail "cannot resolve HEAD"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "unexpected commit id"
+version=$(git show "$commit:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
 echo "Building Spec Companion $version from $commit"
 
 # Emptied first, then built from the committed files only.
 rm -rf src-tauri/target/release-build
-bash scripts/release/build-from-archive.sh "$root/src-tauri/target/release-build"
+bash scripts/release/build-from-archive.sh "$root/src-tauri/target/release-build" "$commit"
 
 dmg=$(bash scripts/release/select-dmg.sh "$root/src-tauri/target/release-build/bundle/dmg" "$version")
 
@@ -55,6 +57,8 @@ trap cleanup EXIT
 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_point" -quiet
 app="$mount_point/Spec Companion.app"
 [[ -d "$app" ]] || fail "the disk image does not hold Spec Companion.app"
+built_version=$(defaults read "$app/Contents/Info" CFBundleShortVersionString)
+[[ "$built_version" == "$version" ]] || fail "the app says version $built_version, the commit says $version"
 
 echo "Checking the signature"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -70,9 +74,12 @@ cp "$dmg" "$out/"
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
 
 # The sample is a tiny Python project made from committed files only.
-bash scripts/release/make-sample-zip.sh "$out/spec-companion-sample.zip"
+bash scripts/release/make-sample-zip.sh "$out/spec-companion-sample.zip" "$commit"
 
 echo
 echo "Done. Version $version, commit $commit:"
 ls -l "$out"
 cat "$out/$(basename "$dmg").sha256"
+echo
+echo "To tag exactly this commit (a step for you, not run here):"
+echo "  git tag -a v$version $commit -m \"Spec Companion $version\""

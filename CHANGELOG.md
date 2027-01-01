@@ -44,7 +44,7 @@ The first released version. An earlier entry here dated 2026-03-21 called itself
 
 ### Changed
 
-- The app now finds Node.js and Python in Homebrew's folders when opened by double click, and says which of the two is missing.
+- The app now finds Node.js and Python in Homebrew's folders when opened by double click, and says when no Python is found.
 - Removed the Research page, which checked signed research files and was unrelated to checking requirements.
 - Replaced template README with comprehensive app documentation
 - Improved scanner language parity and added session audit artifacts

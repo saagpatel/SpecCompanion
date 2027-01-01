@@ -145,11 +145,6 @@ pub fn run_jest_test_with_config(
     if !runner.starts_with(paths.root.join("node_modules")) {
         return Ok(blocked("The Jest executable resolves outside this project"));
     }
-    // Only checks that a Node.js is installed. Which node the project's runner then uses is
-    // up to the runner's own launcher.
-    if find_node(&paths.root).is_none() {
-        return Ok(runtime_unavailable(NODE_MISSING));
-    }
     let mut command = Command::new(&runner);
     command
         .args([
@@ -226,11 +221,6 @@ pub fn run_vitest_test_with_config(
         return Ok(blocked(
             "The Vitest executable resolves outside this project",
         ));
-    }
-    // Only checks that a Node.js is installed. Which node the project's runner then uses is
-    // up to the runner's own launcher.
-    if find_node(&paths.root).is_none() {
-        return Ok(runtime_unavailable(NODE_MISSING));
     }
     let mut command = Command::new(&runner);
     command
@@ -750,55 +740,31 @@ fn path_entries(path: Option<std::ffi::OsString>, project_root: &Path) -> Vec<Pa
     entries
 }
 
-/// A Node.js installed outside the checked project: an executable file, after following links.
-/// This only tells the user whether Node is installed. It does not choose the node a runner uses.
-fn find_node(project_root: &Path) -> Option<PathBuf> {
-    find_executable_outside("node", &safe_path_entries(project_root), project_root)
-}
-
-fn find_executable_outside(
-    name: &str,
-    directories: &[PathBuf],
-    project_root: &Path,
-) -> Option<PathBuf> {
-    directories
-        .iter()
-        .map(|directory| directory.join(name))
-        .find(|candidate| {
-            std::fs::canonicalize(candidate)
-                .map(|resolved| {
-                    resolved.is_file()
-                        && is_executable(&resolved)
-                        && !resolved.starts_with(project_root)
-                })
-                .unwrap_or(false)
-        })
-}
-
-#[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
-}
-
-/// The folder `xcode-select` points at: DEVELOPER_DIR first, then the system's selection link,
-/// then the command line tools' default place.
-fn developer_directory() -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("DEVELOPER_DIR").filter(|value| !value.is_empty()) {
-        return Some(normalize_developer_directory(PathBuf::from(value)));
+/// Asks `xcode-select --print-path` which developer folder is selected. Any failure, a missing
+/// program, a non-zero exit or taking longer than the limit, gives `None`, which means unknown.
+fn selected_developer_directory(program: &Path, limit: Duration) -> Option<PathBuf> {
+    let mut child = Command::new(program)
+        .arg("--print-path")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let status = match child.wait_timeout(limit) {
+        Ok(Some(status)) => status,
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+    };
+    if !status.success() {
+        return None;
     }
-    if let Ok(target) = std::fs::read_link("/var/db/xcode_select_link") {
-        return Some(normalize_developer_directory(target));
-    }
-    let default = PathBuf::from("/Library/Developer/CommandLineTools");
-    default.is_dir().then_some(default)
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    let path = PathBuf::from(text.trim());
+    (path.is_absolute()).then(|| normalize_developer_directory(path))
 }
 
 /// Apple accepts an Xcode app bundle as well as its Developer folder.
@@ -810,22 +776,26 @@ fn normalize_developer_directory(path: PathBuf) -> PathBuf {
     }
 }
 
-/// `/usr/bin/python3` is only a stub that opens an install prompt unless a developer directory
-/// holds a real python3 for it to hand over to.
-fn python_stub_without_tools(candidate: &Path, developer_directory: Option<&Path>) -> bool {
+/// `/usr/bin/python3` is a stub that opens an install prompt when the selected developer folder
+/// holds no python3. It is refused only when that is known. If the selection cannot be read
+/// (`None`), the answer is unknown and Python is allowed to try.
+fn python_stub_without_tools(candidate: &Path, selected: Option<&Path>) -> bool {
     candidate == Path::new("/usr/bin/python3")
-        && !developer_directory
-            .map(|directory| directory.join("usr/bin/python3").is_file())
-            .unwrap_or(false)
+        && selected.is_some_and(|directory| !directory.join("usr/bin/python3").is_file())
 }
 
 fn is_apple_python_stub(candidate: &Path) -> bool {
     cfg!(target_os = "macos")
-        && python_stub_without_tools(candidate, developer_directory().as_deref())
+        && python_stub_without_tools(
+            candidate,
+            selected_developer_directory(
+                Path::new("/usr/bin/xcode-select"),
+                Duration::from_secs(2),
+            )
+            .as_deref(),
+        )
 }
 
-const NODE_MISSING: &str =
-    "Node.js was not found. Install it from nodejs.org or with Homebrew, then run the check again.";
 const PYTHON_MISSING: &str = "Python 3 was not found. Install it from python.org or with Homebrew, or run xcode-select --install in Terminal for Apple's command line tools, then run the check again.";
 
 fn runtime_unavailable(message: &str) -> ExecutionResult {
@@ -1253,6 +1223,8 @@ mod tests {
         );
     }
 
+    // These assertions use Unix absolute paths.
+    #[cfg(unix)]
     #[test]
     fn tool_search_includes_homebrew_when_the_app_has_no_path() {
         let entries = path_entries(None, Path::new("/work/project"));
@@ -1261,6 +1233,7 @@ mod tests {
         assert!(entries.iter().all(|entry| entry.is_absolute()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn tool_search_keeps_the_given_path_first_without_repeats() {
         let given =
@@ -1278,6 +1251,7 @@ mod tests {
         assert!(!entries.iter().any(|entry| entry.ends_with("relative/bin")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn tool_search_still_refuses_folders_inside_the_checked_project() {
         let given =
@@ -1293,42 +1267,63 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn make_file(path: &Path, executable: bool) {
+    fn stand_in(directory: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        fs::create_dir_all(path.parent().unwrap()).expect("directory");
-        fs::write(path, "#!/bin/sh\n").expect("file");
-        let mode = if executable { 0o755 } else { 0o644 };
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+        let path = directory.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+        path
     }
 
     #[cfg(unix)]
     #[test]
-    fn node_search_skips_files_that_are_not_executable() {
+    fn selected_developer_directory_reads_the_stand_in_and_treats_failure_as_unknown() {
         let fixture = Fixture::new();
-        let plain = fixture.root.join("plain-bin");
-        let good = fixture.root.join("good-bin");
-        make_file(&plain.join("node"), false);
-        make_file(&good.join("node"), true);
-        let project = Path::new("/work/project");
-        let found = find_executable_outside("node", &[plain, good.clone()], project);
-        assert_eq!(found, Some(good.join("node")));
+        let limit = Duration::from_secs(2);
+        let ok = stand_in(
+            &fixture.root,
+            "xcode-select-ok",
+            "echo /Applications/Xcode.app",
+        );
+        assert_eq!(
+            selected_developer_directory(&ok, limit),
+            Some(PathBuf::from("/Applications/Xcode.app/Contents/Developer"))
+        );
+        let failing = stand_in(&fixture.root, "xcode-select-fails", "echo boom >&2; exit 2");
+        assert_eq!(selected_developer_directory(&failing, limit), None);
+        let empty = stand_in(&fixture.root, "xcode-select-empty", "exit 0");
+        assert_eq!(selected_developer_directory(&empty, limit), None);
+        let slow = stand_in(&fixture.root, "xcode-select-slow", "sleep 5; echo /x");
+        let started = Instant::now();
+        assert_eq!(
+            selected_developer_directory(&slow, Duration::from_millis(200)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(
+            selected_developer_directory(&fixture.root.join("missing"), limit),
+            None
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn node_search_refuses_a_link_into_the_project() {
+    fn python_stub_is_refused_only_when_the_selection_is_known_to_lack_python() {
         let fixture = Fixture::new();
-        let project = fs::canonicalize(&fixture.root).expect("project");
-        make_file(&project.join("tools/node"), true);
-        let outside = project.parent().unwrap().join(format!(
-            "spec-node-link-{}",
-            project.file_name().unwrap().to_string_lossy()
+        let stub = Path::new("/usr/bin/python3");
+        // Unknown selection: let Python try.
+        assert!(!python_stub_without_tools(stub, None));
+        // Known selection without python3: refuse.
+        assert!(python_stub_without_tools(stub, Some(&fixture.root)));
+        // Full Xcode selected with no standalone command line tools: allow.
+        let xcode = fixture.root.join("Xcode.app/Contents/Developer");
+        fs::create_dir_all(xcode.join("usr/bin")).expect("xcode");
+        fs::write(xcode.join("usr/bin/python3"), "").expect("python");
+        assert!(!python_stub_without_tools(stub, Some(&xcode)));
+        assert!(!python_stub_without_tools(
+            Path::new("/opt/homebrew/bin/python3"),
+            Some(&fixture.root)
         ));
-        fs::create_dir_all(&outside).expect("outside");
-        std::os::unix::fs::symlink(project.join("tools/node"), outside.join("node")).expect("link");
-        let found = find_executable_outside("node", &[outside.clone()], &project);
-        let _ = fs::remove_dir_all(&outside);
-        assert_eq!(found, None);
     }
 
     #[test]
@@ -1343,33 +1338,5 @@ mod tests {
             )),
             PathBuf::from("/Applications/Xcode.app/Contents/Developer")
         );
-        assert_eq!(
-            normalize_developer_directory(PathBuf::from("/Library/Developer/CommandLineTools")),
-            PathBuf::from("/Library/Developer/CommandLineTools")
-        );
-    }
-
-    #[test]
-    fn python_stub_needs_a_developer_directory_with_python() {
-        let fixture = Fixture::new();
-        let stub = Path::new("/usr/bin/python3");
-        assert!(python_stub_without_tools(stub, None));
-        assert!(python_stub_without_tools(stub, Some(&fixture.root)));
-        // Xcode or the command line tools kept anywhere, and selected, make the stub real.
-        #[cfg(unix)]
-        {
-            make_file(
-                &fixture
-                    .root
-                    .join("Renamed.app/Contents/Developer/usr/bin/python3"),
-                true,
-            );
-            let selected = fixture.root.join("Renamed.app/Contents/Developer");
-            assert!(!python_stub_without_tools(stub, Some(&selected)));
-        }
-        assert!(!python_stub_without_tools(
-            Path::new("/opt/homebrew/bin/python3"),
-            None
-        ));
     }
 }

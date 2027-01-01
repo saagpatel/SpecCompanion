@@ -1,7 +1,7 @@
 // The sample zip holds committed files only, and the disk image is always this version's.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -40,7 +40,8 @@ test("an ignored file in the working copy is absent from the sample zip", () => 
     writeFileSync(join(sample, "run.log"), "local log\n");
 
     const out = join(repo, "sample.zip");
-    const made = spawnSync("bash", [zipScript, out], { cwd: repo, encoding: "utf8" });
+    const sha = git("rev-parse", "HEAD").stdout.toString().trim();
+    const made = spawnSync("bash", [zipScript, out, sha], { cwd: repo, encoding: "utf8" });
     assert.equal(made.status, 0, made.stderr);
     const listing = spawnSync("unzip", ["-Z1", out], { encoding: "utf8" }).stdout;
     assert.match(listing, /^py-unittest\/wordcount\.py$/m);
@@ -92,17 +93,74 @@ test("ignored files in the working copy are not in the exported build folder", (
     writeFileSync(join(repo, "public/signing.p8"), "key");
     writeFileSync(join(repo, "untracked.txt"), "not committed");
 
-    const made = spawnSync("bash", [exportScript, out], { cwd: repo, encoding: "utf8" });
+    const sha = git("rev-parse", "HEAD").stdout.toString().trim();
+    const made = spawnSync("bash", [exportScript, out, sha], { cwd: repo, encoding: "utf8" });
     assert.equal(made.status, 0, made.stderr);
     const listing = spawnSync("find", [out, "-type", "f"], { encoding: "utf8" }).stdout;
     assert.match(listing, /public\/logo\.svg/);
     assert.doesNotMatch(listing, /debug\.log|signing\.p8|untracked\.txt/);
 
-    const again = spawnSync("bash", [exportScript, out], { cwd: repo, encoding: "utf8" });
+    const again = spawnSync("bash", [exportScript, out, sha], { cwd: repo, encoding: "utf8" });
     assert.equal(again.status, 1);
     assert.match(again.stderr, /not empty/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("both exports keep the pinned commit when HEAD moves between them", () => {
+  const repo = tempDir();
+  const first = tempDir();
+  const second = tempDir();
+  try {
+    const git = (...args) =>
+      spawnSync(
+        "git",
+        ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+        {
+          encoding: "utf8",
+        },
+      );
+    const sample = join(repo, "fixtures/dogfood/py-unittest");
+    mkdirSync(sample, { recursive: true });
+    writeFileSync(join(sample, "wordcount.py"), "VERSION = 'pinned'\n");
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-q", "-m", "pinned");
+    const pinned = git("rev-parse", "HEAD").stdout.trim();
+
+    const one = spawnSync("bash", [exportScript, first, pinned], { cwd: repo, encoding: "utf8" });
+    assert.equal(one.status, 0, one.stderr);
+
+    // The checkout moves on before the second export and the sample zip.
+    writeFileSync(join(sample, "wordcount.py"), "VERSION = 'moved'\n");
+    git("commit", "-q", "-am", "moved");
+    assert.notEqual(git("rev-parse", "HEAD").stdout.trim(), pinned);
+
+    const two = spawnSync("bash", [exportScript, second, pinned], { cwd: repo, encoding: "utf8" });
+    assert.equal(two.status, 0, two.stderr);
+    const zip = join(second, "sample.zip");
+    const made = spawnSync("bash", [zipScript, zip, pinned], { cwd: repo, encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+
+    const cat = (dir) =>
+      readFileSync(join(dir, "fixtures/dogfood/py-unittest/wordcount.py"), "utf8");
+    assert.equal(cat(first), "VERSION = 'pinned'\n");
+    assert.equal(cat(second), "VERSION = 'pinned'\n");
+    const zipped = spawnSync("unzip", ["-p", zip, "py-unittest/wordcount.py"], {
+      encoding: "utf8",
+    });
+    assert.equal(zipped.stdout, "VERSION = 'pinned'\n");
+
+    const bad = spawnSync("bash", [exportScript, tempDir(), "HEAD"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    assert.equal(bad.status, 64);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(first, { recursive: true, force: true });
+    rmSync(second, { recursive: true, force: true });
   }
 });

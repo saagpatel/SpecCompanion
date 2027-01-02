@@ -28,7 +28,7 @@ The first released version. An earlier entry here dated 2026-03-21 called itself
 - Lean mode and cleanup workflows
 - Comprehensive unit tests for scanner, alignment, and hooks
 - A small sample project with one requirement and a Python `unittest` test, for a first check.
-- A signed Mac download for Apple silicon.
+- A signed Mac download for Apple silicon, for macOS 15 or newer.
 
 ### Fixed
 
